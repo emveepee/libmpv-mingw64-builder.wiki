@@ -168,3 +168,7 @@ pacman -S --needed \
 ## Using this SDK
 
 See [[Using-the-SDK]] for integration guides for specific projects.
+
+## Licenses
+
+See [[Licenses]] for the open source license information for all distributed binaries.
