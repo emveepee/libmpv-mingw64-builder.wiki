@@ -43,6 +43,7 @@
 # Environment overrides (all optional):
 #   FFMPEG6_VERSION  FFmpeg 6.x version (default: 6.1.1) - used for mpv < v0.40.0
 #   FFMPEG7_VERSION  FFmpeg 7.x version (default: 7.1.1) - used for mpv >= v0.40.0
+#   LIBPLACEBO_VERSION libplacebo version (default: 7.351.0)
 #   CUSTOM_PATCH_DIR directory with ffmpeg/ and/or mpv/ patch subdirs
 #   WORK_DIR         scratch space  (default: $PWD/work)
 #   OUT_DIR          output ZIPs    (default: $PWD/out)
@@ -64,6 +65,7 @@ MPV_TAGS=("$@")
 # Configuration
 # ---------------------------------------------------------------------------
 FFMPEG6_VERSION="${FFMPEG6_VERSION:-6.1.1}"
+LIBPLACEBO_VERSION="${LIBPLACEBO_VERSION:-7.351.0}"
 FFMPEG7_VERSION="${FFMPEG7_VERSION:-7.1.1}"
 CUSTOM_PATCH_DIR="${CUSTOM_PATCH_DIR:-}"
 WORK_DIR="${WORK_DIR:-$PWD/work}"
@@ -206,6 +208,8 @@ build_ffmpeg_if_needed() {
       --enable-d3d11va              \
       --enable-swresample           \
       --enable-swscale              \
+      --disable-lzma                \
+      --disable-bzlib               \
       --windres=false               \
       || { echo "ERROR: FFmpeg $ver configure failed" >&2; restore_dll_a_files; exit 1; }
   )
@@ -223,6 +227,103 @@ build_ffmpeg_if_needed() {
   log "FFmpeg $ver built successfully: $(find "$deps_dir/bin" -name "av*.dll" -o -name "sw*.dll" | sort | tr '\n' ' ')"
   # Write version into stamp so it's non-empty (empty stamp = incomplete build)
   echo "$ver" > "$stamp"
+}
+
+# ---------------------------------------------------------------------------
+# build_libplacebo_if_needed
+#
+# Builds libplacebo from source with Vulkan disabled so the resulting DLL
+# only depends on Windows system DLLs + shaderc/spirv-cross (already static
+# in libmpv-2.dll). The MSYS2 system libplacebo is built with Vulkan enabled
+# and pulls in libgcc, libstdc++, libdovi, libshaderc_shared, vulkan-1.dll etc.
+# This build statically links all deps so the DLL only needs Windows system DLLs.
+# lcms (ICC colour management) is disabled to avoid the liblzma dependency chain.
+#
+# Output: $WORK_DIR/deps-placebo/bin/libplacebo-NNN.dll
+# ---------------------------------------------------------------------------
+build_libplacebo_if_needed() {
+  local deps_dir="$WORK_DIR/deps-placebo"
+  local stamp="$deps_dir/.placebo-built-$LIBPLACEBO_VERSION"
+
+  if [[ -f "$stamp" ]] && find "$deps_dir/bin" -name "libplacebo-*.dll" 2>/dev/null | grep -q .; then
+    log "libplacebo $LIBPLACEBO_VERSION already built - skipping"
+    return 0
+  fi
+
+  mkdir -p "$deps_dir"
+  local src="$SRC_DIR/libplacebo"
+
+  log "Fetching libplacebo $LIBPLACEBO_VERSION"
+  if [[ ! -d "$src/.git" ]]; then
+    git clone https://code.videolan.org/videolan/libplacebo.git "$src"
+  fi
+  ( cd "$src"
+    git fetch --tags --prune || true
+    git reset --hard HEAD
+    git clean -fd
+    git checkout "v${LIBPLACEBO_VERSION}"
+    git submodule update --init --recursive
+  )
+
+  log "Configuring libplacebo $LIBPLACEBO_VERSION (static deps, no Vulkan, no MinGW runtime)"
+  local build_dir="$BUILD_DIR/placebo-$LIBPLACEBO_VERSION"
+  rm -rf "$build_dir"
+  mkdir -p "$build_dir"
+
+  # link-opts.ini: statically link C++/GCC runtimes and all non-system deps
+  # so the resulting DLL only needs Windows system DLLs
+  local pl_link_opts="$build_dir/link-opts.ini"
+  cat > "$pl_link_opts" <<'PLINI'
+[built-in options]
+c_link_args   = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lshaderc_combined', '-lglslang', '-lglslang-default-resource-limits', '-lSPIRV-Tools', '-lSPIRV-Tools-opt', '-lSPIRV-Tools-link', '-lSPIRV-Tools-reduce', '-lSPIRV-Tools-diff', '-lspirv-cross-c', '-lspirv-cross-glsl', '-lspirv-cross-hlsl', '-lspirv-cross-msl', '-lspirv-cross-cpp', '-lspirv-cross-reflect', '-lspirv-cross-core', '-lspirv-cross-util', '-ldovi', '-lm', '-Wl,-Bdynamic', '-lws2_32', '-lbcrypt', '-lntdll', '-luserenv']
+cpp_link_args = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lshaderc_combined', '-lglslang', '-lglslang-default-resource-limits', '-lSPIRV-Tools', '-lSPIRV-Tools-opt', '-lSPIRV-Tools-link', '-lSPIRV-Tools-reduce', '-lSPIRV-Tools-diff', '-lspirv-cross-c', '-lspirv-cross-glsl', '-lspirv-cross-hlsl', '-lspirv-cross-msl', '-lspirv-cross-cpp', '-lspirv-cross-reflect', '-lspirv-cross-core', '-lspirv-cross-util', '-ldovi', '-lm', '-Wl,-Bdynamic', '-lws2_32', '-lbcrypt', '-lntdll', '-luserenv']
+PLINI
+
+  # Hide .dll.a files so meson picks up static .a for these deps
+  local hidden_pl=()
+  for lib in shaderc_shared spirv-cross-c spirv-cross-c-shared              spirv-cross-glsl spirv-cross-hlsl spirv-cross-msl              spirv-cross-cpp spirv-cross-reflect spirv-cross-core              spirv-cross-util dovi; do
+    local f="/mingw64/lib/lib${lib}.dll.a"
+    if [[ -f "$f" ]]; then
+      mv "$f" "${f}.plbak"
+      hidden_pl+=("$f")
+    fi
+  done
+  trap 'for _f in "${hidden_pl[@]}"; do [[ -f "${_f}.plbak" ]] && mv "${_f}.plbak" "$_f"; done' EXIT
+
+  ( cd "$src"
+    meson setup "$build_dir"                 --prefix="$deps_dir"                   --buildtype=release                    --default-library=shared               --wrap-mode=nodownload                 --native-file="$pl_link_opts"          -Dvulkan=disabled                      -Dd3d11=enabled                        -Dopengl=enabled                       -Dglslang=disabled                     -Dshaderc=enabled                      -Dlcms=disabled                         -Ddovi=enabled                         -Dunwind=disabled                      -Dtests=false                          -Dbench=false                          -Dfuzz=false
+  )
+
+  log "Building libplacebo $LIBPLACEBO_VERSION"
+  ninja -C "$build_dir" -j"$JOBS"
+  ninja -C "$build_dir" install
+
+  # Restore hidden .dll.a files
+  for _f in "${hidden_pl[@]}"; do
+    [[ -f "${_f}.plbak" ]] && mv "${_f}.plbak" "$_f"
+  done
+  trap - EXIT
+
+  local dll
+  dll="$(find "$deps_dir/bin" -name "libplacebo-*.dll" | head -1)"
+  [[ -n "$dll" ]] || die "libplacebo DLL not found after build"
+
+  log "libplacebo built: $(basename "$dll")"
+  log "DLL dependencies (should be Windows system DLLs only):"
+  objdump -p "$dll" | grep "DLL Name" || true
+
+  local unexpected
+  unexpected="$(objdump -p "$dll" | grep "DLL Name" \
+    | grep -Eiv "kernel32|user32|ntdll|msvcrt|advapi32|gdi32|shlwapi|version|bcrypt|rpcrt4|userenv|ws2_32|bcryptprimitives|api-ms" \
+    || true)"
+  if [[ -n "$unexpected" ]]; then
+    log "WARNING: unexpected libplacebo DLL dependencies:"
+    echo "$unexpected"
+  else
+    log "libplacebo deps clean - Windows system DLLs only"
+  fi
+
+  echo "$LIBPLACEBO_VERSION" > "$stamp"
 }
 
 # ---------------------------------------------------------------------------
@@ -628,27 +729,43 @@ PC
   log "Copied $copied FFmpeg DLLs + libmpv DLL to runtime dir"
   (( copied > 0 )) || log "WARNING: no FFmpeg DLLs found in $deps_dir/bin"
 
-  # libplacebo is always a shared DLL on MSYS2 - copy to runtime
+  # libplacebo is always a shared DLL - use our source-built version (no Vulkan deps)
   if [[ "$dynamic_placebo" == "1" ]]; then
     local placebo_dll
-    placebo_dll="$(find /mingw64/bin -maxdepth 1 -name "libplacebo-*.dll" | head -1)"
+    placebo_dll="$(find "$WORK_DIR/deps-placebo/bin" -name "libplacebo-*.dll" | head -1)"
     if [[ -n "$placebo_dll" ]]; then
       cp -f "$placebo_dll" "$runtime_dir/"
-      log "Copied $(basename "$placebo_dll") to runtime dir"
+      log "Copied $(basename "$placebo_dll") to runtime dir (source-built, no Vulkan)"
     else
-      log "WARNING: libplacebo DLL not found in /mingw64/bin"
+      log "WARNING: source-built libplacebo DLL not found - falling back to MSYS2"
+      placebo_dll="$(find /mingw64/bin -maxdepth 1 -name "libplacebo-*.dll" | head -1)"
+      [[ -n "$placebo_dll" ]] && cp -f "$placebo_dll" "$runtime_dir/"         || log "WARNING: libplacebo DLL not found anywhere"
     fi
+
+    # libplacebo is built with static deps - no extra DLLs needed
+    log "libplacebo is self-contained (static deps) - no extra DLLs to copy"
   fi
 
-  # ── ZIPs ──────────────────────────────────────────────────────────────────
-  ( cd "$runtime_dir" && zip -r9 "$OUT_DIR/libmpv-runtime-$tag.zip" . )
-  ( cd "$sdk_dir"     && zip -r9 "$OUT_DIR/libmpv-sdk-$tag.zip" . )
-  md5sum "$OUT_DIR/libmpv-runtime-$tag.zip" > "$OUT_DIR/libmpv-runtime-$tag.md5"
-  md5sum "$OUT_DIR/libmpv-sdk-$tag.zip"     > "$OUT_DIR/libmpv-sdk-$tag.md5"
+  # ── SDK: tar.gz ───────────────────────────────────────────────────────────
+  ( cd "$sdk_dir" && tar czf "$OUT_DIR/libmpv-sdk-$tag.tar.gz" . )
+
+  # ── libmpv-2.dll standalone: 7z + sha256 ──────────────────────────────────
+  # Separate small archive just for swapping libmpv-2.dll via installer
+  local dll_only_dir="$BUILD_DIR/dll-only-$tag"
+  rm -rf "$dll_only_dir"
+  mkdir -p "$dll_only_dir"
+  cp -f "$dll" "$dll_only_dir/libmpv-2.dll"
+  7z a -mx=9 "$OUT_DIR/libmpv-dll-$tag.7z" "$dll_only_dir/libmpv-2.dll" > /dev/null
+  sha256sum "$OUT_DIR/libmpv-dll-$tag.7z"     | awk '{print $1}' > "$OUT_DIR/libmpv-dll-$tag.sha256"
+  rm -rf "$dll_only_dir"
+
+  # ── Runtime: tar.gz (not used by installer, for manual deployment) ─────────
+  ( cd "$runtime_dir" && tar czf "$OUT_DIR/libmpv-runtime-$tag.tar.gz" . )
 
   log "Done: $tag"
-  log "  SDK:     $OUT_DIR/libmpv-sdk-$tag.zip"
-  log "  Runtime: $OUT_DIR/libmpv-runtime-$tag.zip"
+  log "  SDK:     $OUT_DIR/libmpv-sdk-$tag.tar.gz"
+  log "  DLL:     $OUT_DIR/libmpv-dll-$tag.7z"
+  log "  Runtime: $OUT_DIR/libmpv-runtime-$tag.tar.gz"
 }
 
 # ---------------------------------------------------------------------------
@@ -667,6 +784,8 @@ done
 for ver in "${!ff_versions_needed[@]}"; do
   build_ffmpeg_if_needed "$ver"
 done
+
+build_libplacebo_if_needed
 
 for tag in "${MPV_TAGS[@]}"; do
   log "===== Starting tag: $tag ====="
