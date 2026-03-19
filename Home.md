@@ -20,7 +20,7 @@ Each build produces three files per mpv version tag:
 - LuaJIT scripting
 - Blu-ray playback (`libbluray`)
 - HTTPS streaming via Windows SChannel (`tls-verify` option supported)
-- Ivy Bridge CPU baseline (AVX1 / SSE4.2, no AVX2 — runs on older Intel hardware)
+- Generic x86-64 CPU baseline (SSE2 minimum — runs on all x64 hardware including Intel Atom/Celeron and LibreELEC targets)
 - No Vulkan, no encoders, no capture devices
 
 ## MPV versions

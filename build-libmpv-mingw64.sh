@@ -32,6 +32,8 @@
 #     mingw-w64-x86_64-spirv-cross     \
 #     mingw-w64-x86_64-llvm            \
 #     mingw-w64-x86_64-tools-git
+# Note: libzvbi has no MSYS2 package - built from source automatically
+# libzvbi requires autoconf/automake: pacman -S --needed --noconfirm autoconf automake
 #   # tools-git provides gendef; llvm provides llvm-lib
 #
 # IMPORTANT: Always launch MSYS2 from a Windows Explorer shortcut, NOT from
@@ -66,6 +68,7 @@ MPV_TAGS=("$@")
 # ---------------------------------------------------------------------------
 FFMPEG6_VERSION="${FFMPEG6_VERSION:-6.1.1}"
 LIBPLACEBO_VERSION="${LIBPLACEBO_VERSION:-7.351.0}"
+ZVBI_VERSION="${ZVBI_VERSION:-0.2.44}"
 FFMPEG7_VERSION="${FFMPEG7_VERSION:-7.1.1}"
 CUSTOM_PATCH_DIR="${CUSTOM_PATCH_DIR:-}"
 WORK_DIR="${WORK_DIR:-$PWD/work}"
@@ -189,7 +192,15 @@ build_ffmpeg_if_needed() {
   )
 
   # Hide .dll.a files before FFmpeg configure so external libs link statically.
+  # Also hide libpng16 DLL and pkgconfig to prevent FFmpeg linking it dynamically
   hide_dll_a_files
+  local png_dll="/mingw64/bin/libpng16-16.dll"
+  local png_pc="/mingw64/lib/pkgconfig/libpng16.pc"
+  local png_pc2="/mingw64/lib/pkgconfig/libpng.pc"
+  local png_dll_hidden=0
+  if [[ -f "$png_dll" ]]; then mv "$png_dll" "${png_dll}.bak"; png_dll_hidden=1; fi
+  [[ -f "$png_pc"  ]] && mv "$png_pc"  "${png_pc}.bak"
+  [[ -f "$png_pc2" ]] && mv "$png_pc2" "${png_pc2}.bak"
 
   log "Configuring FFmpeg $ver"
   ( cd "$ff_src"
@@ -200,9 +211,18 @@ build_ffmpeg_if_needed() {
       --disable-programs            \
       --disable-doc                 \
       --disable-debug               \
-      --cpu=ivybridge               \
+      --cpu=generic                 \
       --disable-encoders            \
       --disable-avdevice            \
+      --disable-decoder=png         \
+      --disable-decoder=apng        \
+      --disable-encoder=png         \
+      --disable-encoder=apng        \
+      --disable-parser=png          \
+      --disable-demuxer=apng        \
+      --disable-demuxer=image_png_pipe \
+      --disable-muxer=apng          \
+      --disable-muxer=image2        \
       --disable-vaapi               \
       --enable-dxva2                \
       --enable-d3d11va              \
@@ -210,15 +230,21 @@ build_ffmpeg_if_needed() {
       --enable-swscale              \
       --disable-lzma                \
       --disable-bzlib               \
+      --enable-libzvbi              \
+      --extra-cflags="-I$WORK_DIR/deps-zvbi/include" \
+      --extra-ldflags="-L$WORK_DIR/deps-zvbi/lib -Wl,-Bstatic -Wl,-Bdynamic" \
       --windres=false               \
-      || { echo "ERROR: FFmpeg $ver configure failed" >&2; restore_dll_a_files; exit 1; }
+      || { echo "ERROR: FFmpeg $ver configure failed" >&2; restore_dll_a_files; [[ $png_dll_hidden -eq 1 ]] && mv "${png_dll}.bak" "$png_dll"; [[ -f "${png_pc}.bak" ]] && mv "${png_pc}.bak" "$png_pc"; [[ -f "${png_pc2}.bak" ]] && mv "${png_pc2}.bak" "$png_pc2"; exit 1; }
   )
 
   log "Building FFmpeg $ver"
   ( cd "$ff_src" && make -j"$JOBS" && make install ) \
-    || { restore_dll_a_files; die "FFmpeg $ver build failed"; }
+    || { restore_dll_a_files; [[ $png_dll_hidden -eq 1 ]] && mv "${png_dll}.bak" "$png_dll"; [[ -f "${png_pc}.bak" ]] && mv "${png_pc}.bak" "$png_pc"; [[ -f "${png_pc2}.bak" ]] && mv "${png_pc2}.bak" "$png_pc2"; die "FFmpeg $ver build failed"; }
 
   restore_dll_a_files
+  [[ ${png_dll_hidden:-0} -eq 1 ]] && [[ -f "${png_dll}.bak" ]] && mv "${png_dll}.bak" "$png_dll"
+  [[ -f "${png_pc}.bak"  ]] && mv "${png_pc}.bak"  "$png_pc"
+  [[ -f "${png_pc2}.bak" ]] && mv "${png_pc2}.bak" "$png_pc2"
 
   # Verify avcodec DLL was actually produced before stamping
   find "$deps_dir/bin" -name "avcodec-*.dll" | grep -q . \
@@ -325,6 +351,90 @@ PLINI
 
   echo "$LIBPLACEBO_VERSION" > "$stamp"
 }
+# ---------------------------------------------------------------------------
+# build_libzvbi_if_needed
+#
+# Builds libzvbi from source as a static library so FFmpeg can link it into
+# avcodec statically — no extra DLL to ship. libzvbi provides the dvb_teletext
+# decoder used for teletext subtitles common in Australian/European DVB streams.
+#
+# No MSYS2 mingw-w64-x86_64-zvbi package exists so no hiding needed.
+# Output: $WORK_DIR/deps-zvbi/lib/libzvbi.a
+# ---------------------------------------------------------------------------
+build_libzvbi_if_needed() {
+  local deps_dir="$WORK_DIR/deps-zvbi"
+  local stamp="$deps_dir/.zvbi-built-$ZVBI_VERSION"
+
+  if [[ -f "$stamp" ]] && [[ -f "$deps_dir/lib/libzvbi.a" ]]; then
+    log "libzvbi $ZVBI_VERSION already built - skipping"
+    return 0
+  fi
+
+  mkdir -p "$deps_dir"
+  local src="$SRC_DIR/zvbi"
+
+  log "Fetching libzvbi $ZVBI_VERSION"
+  if [[ ! -d "$src/.git" ]]; then
+    git clone https://github.com/zapping-vbi/zvbi.git "$src"
+  fi
+  ( cd "$src"
+    git fetch --tags --prune || true
+    git reset --hard HEAD
+    git clean -fd
+    git checkout "v${ZVBI_VERSION}"
+  )
+
+  log "Bootstrapping libzvbi $ZVBI_VERSION"
+  # Ensure autoconf/automake are available
+  if ! command -v autoconf &>/dev/null || ! command -v automake &>/dev/null || ! command -v autopoint &>/dev/null || ! command -v libtool &>/dev/null; then
+    log "Installing autoconf/automake..."
+    pacman -S --needed --noconfirm autoconf automake libtool gettext gettext-devel gettext
+  fi
+  ( cd "$src" && ./autogen.sh )
+
+  log "Configuring libzvbi $ZVBI_VERSION (static only, no VBI capture devices)"
+
+  # Hide libpng pkg-config so zvbi configure can't find it
+  local zvbi_png_pc="/mingw64/lib/pkgconfig/libpng16.pc"
+  local zvbi_png_pc2="/mingw64/lib/pkgconfig/libpng.pc"
+  [[ -f "$zvbi_png_pc"  ]] && mv "$zvbi_png_pc"  "${zvbi_png_pc}.zbak"
+  [[ -f "$zvbi_png_pc2" ]] && mv "$zvbi_png_pc2" "${zvbi_png_pc2}.zbak"
+
+  ( cd "$src"
+    ./configure                          \
+      --prefix="$deps_dir"              \
+      --host=x86_64-w64-mingw32         \
+      --enable-static                   \
+      --disable-shared                  \
+      --disable-dvb                     \
+      --disable-v4l                     \
+      --disable-bktr                    \
+      --disable-proxy                   \
+      --disable-nls                     \
+      --without-doxygen                 \
+      --without-libiconv-prefix         \
+      --without-png                     \
+      CFLAGS="-O2 -march=x86-64 -mtune=generic" \
+      LIBPNG_CFLAGS="" LIBPNG_LIBS="" \
+      ac_cv_lib_png_png_destroy_write_struct=no
+  )
+
+  # Restore png pkg-config
+  [[ -f "${zvbi_png_pc}.zbak"  ]] && mv "${zvbi_png_pc}.zbak"  "$zvbi_png_pc"
+  [[ -f "${zvbi_png_pc2}.zbak" ]] && mv "${zvbi_png_pc2}.zbak" "$zvbi_png_pc2"
+
+  log "Building libzvbi $ZVBI_VERSION"
+  make -C "$src" -j"$JOBS"
+  make -C "$src" install
+
+  [[ -f "$deps_dir/lib/libzvbi.a" ]] || die "libzvbi.a not found after build"
+  # Remove any shared lib artefacts so FFmpeg picks up the static .a only
+  rm -f "$deps_dir/lib/libzvbi.dll.a"
+  rm -f "$deps_dir/bin/libzvbi-"*.dll
+  log "libzvbi built: $deps_dir/lib/libzvbi.a"
+  echo "$ZVBI_VERSION" > "$stamp"
+}
+
 
 # ---------------------------------------------------------------------------
 # prepare_spirv_cross_fat_archive
@@ -372,7 +482,7 @@ hide_dll_a_files() {
   HIDDEN_DLL_A=()
   local libs=(
     pthread winpthread xml2 fontconfig freetype fribidi
-    harfbuzz unibreak dovi bluray lcms2 jpeg z luajit-5.1 va lzma
+    harfbuzz unibreak dovi bluray lcms2 jpeg z luajit-5.1 va lzma png16
     spirv-cross-c spirv-cross-c-shared shaderc_shared
     brotlidec brotlicommon bz2 expat graphite2 png16 iconv intl
     spirv-cross-glsl spirv-cross-hlsl spirv-cross-msl
@@ -582,7 +692,7 @@ INI
   # The -Wl,-Bstatic ... -Wl,-Bdynamic sandwich makes FFmpeg + Windows DLLs dynamic.
   local link_opts_file="$build_dir/link-opts.ini"
   # placebo_static_flag is either "'-lplacebo', " (for <v0.41) or "" (for >=v0.41)
-  local _static_libs="'-lstdc++', '-lwinpthread', '-lshaderc_combined', '-lglslang', '-lglslang-default-resource-limits', '-lSPIRV-Tools', '-lSPIRV-Tools-opt', '-lSPIRV-Tools-link', '-lSPIRV-Tools-reduce', '-lSPIRV-Tools-diff', '-lspirv-cross-c', '-lspirv-cross-glsl', '-lspirv-cross-hlsl', '-lspirv-cross-msl', '-lspirv-cross-cpp', '-lspirv-cross-reflect', '-lspirv-cross-core', '-lspirv-cross-util', '-lass', '-lfontconfig', '-lfreetype', '-lbrotlidec', '-lbrotlicommon', '-lpng16', '-lbz2', '-lgraphite2', '-lharfbuzz', '-lfribidi', '-lunibreak', '-lexpat', '-lxml2', '-ldovi', '-liconv', '-lintl', '-lbluray', '-llcms2', '-ljpeg', '-lz', '-lluajit-5.1'"
+  local _static_libs="'-lstdc++', '-lwinpthread', '-lshaderc_combined', '-lglslang', '-lglslang-default-resource-limits', '-lSPIRV-Tools', '-lSPIRV-Tools-opt', '-lSPIRV-Tools-link', '-lSPIRV-Tools-reduce', '-lSPIRV-Tools-diff', '-lspirv-cross-c', '-lspirv-cross-glsl', '-lspirv-cross-hlsl', '-lspirv-cross-msl', '-lspirv-cross-cpp', '-lspirv-cross-reflect', '-lspirv-cross-core', '-lspirv-cross-util', '-lass', '-lfontconfig', '-lfreetype', '-lbrotlidec', '-lbrotlicommon', '-lpng16', '-lbz2', '-lgraphite2', '-lharfbuzz', '-lfribidi', '-lunibreak', '-lexpat', '-lxml2', '-ldovi', '-liconv', '-lintl', '-lbluray', '-lzvbi', '-llcms2', '-ljpeg', '-lz', '-lluajit-5.1'"
   local _link_args="'-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', ${_static_libs}, '-Wl,-Bdynamic', '-ldwrite', '-lbcrypt', '-lrpcrt4'"
   cat > "$link_opts_file" <<LINKINI
 [built-in options]
@@ -783,11 +893,12 @@ for tag in "${MPV_TAGS[@]}"; do
   ff_versions_needed["$ver"]=1
 done
 
+build_libzvbi_if_needed
+build_libplacebo_if_needed
+
 for ver in "${!ff_versions_needed[@]}"; do
   build_ffmpeg_if_needed "$ver"
 done
-
-build_libplacebo_if_needed
 
 for tag in "${MPV_TAGS[@]}"; do
   log "===== Starting tag: $tag ====="
