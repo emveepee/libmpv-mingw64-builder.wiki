@@ -372,7 +372,7 @@ hide_dll_a_files() {
   HIDDEN_DLL_A=()
   local libs=(
     pthread winpthread xml2 fontconfig freetype fribidi
-    harfbuzz unibreak dovi bluray lcms2 jpeg z luajit-5.1 va
+    harfbuzz unibreak dovi bluray lcms2 jpeg z luajit-5.1 va lzma
     spirv-cross-c spirv-cross-c-shared shaderc_shared
     brotlidec brotlicommon bz2 expat graphite2 png16 iconv intl
     spirv-cross-glsl spirv-cross-hlsl spirv-cross-msl
@@ -410,7 +410,8 @@ hide_system_ffmpeg_pc() {
   HIDDEN_FFMPEG_PC=()
   for pc in /mingw64/lib/pkgconfig/libav*.pc \
             /mingw64/lib/pkgconfig/libsw*.pc \
-            /mingw64/lib/pkgconfig/libpostproc.pc; do
+            /mingw64/lib/pkgconfig/libpostproc.pc \
+            /mingw64/lib/pkgconfig/libplacebo.pc; do
     if [[ -f "$pc" ]]; then
       mv "$pc" "${pc}.bak"
       HIDDEN_FFMPEG_PC+=("$pc")
@@ -561,8 +562,9 @@ open(sys.argv[1], 'w').write(txt)
   rm -rf "$build_dir" "$stage_dir"
   mkdir -p "$build_dir" "$stage_dir"
 
-  export PKG_CONFIG_PATH="$deps_dir/lib/pkgconfig:/mingw64/lib/pkgconfig"
-  export PATH="$deps_dir/bin:/mingw64/bin:$PATH"
+  export PKG_CONFIG_PATH="$deps_dir/lib/pkgconfig:$WORK_DIR/deps-placebo/lib/pkgconfig:/mingw64/lib/pkgconfig"
+  export PATH="$deps_dir/bin:$WORK_DIR/deps-placebo/bin:/mingw64/bin:$PATH"
+  export LIBRARY_PATH="$WORK_DIR/deps-placebo/lib:${LIBRARY_PATH:-}"
 
   # native.ini: windres with explicit gcc preprocessor (avoids TCC/LE).
   local native_file="$build_dir/native.ini"
