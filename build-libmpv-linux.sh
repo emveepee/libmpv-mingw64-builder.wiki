@@ -86,6 +86,9 @@ log()          { printf "\n==> %s\n" "$*"; }
 die()          { echo "ERROR: $*" >&2; exit 1; }
 require_tool() { for t in "$@"; do command -v "$t" &>/dev/null || die "'$t' not found - install it first"; done; }
 
+# When running as root (e.g. in a CI container) sudo is not available/needed
+maybe_sudo() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+
 ffmpeg_version_for_tag() {
   local minor
   minor="$(echo "$1" | sed 's/^v[0-9]*\.\([0-9]*\)\..*/\1/')"
@@ -137,16 +140,19 @@ build_libzvbi_if_needed() {
   fi
 
   # Ensure autopoint (gettext) is available
-  if ! command -v autopoint &>/dev/null; then
+  if ! command -v autopoint &>/dev/null || ! command -v libtool &>/dev/null; then
     if command -v apt-get &>/dev/null; then
-      sudo apt-get install -y autopoint gettext
+      maybe_sudo apt-get install -y autoconf automake libtool autopoint gettext
     elif command -v pacman &>/dev/null; then
-      sudo pacman -S --needed --noconfirm gettext
+      maybe_sudo pacman -S --needed --noconfirm autoconf automake libtool gettext
     else
-      die "autopoint not found - install gettext for your distro"
+      die "autoconf/automake/libtool not found - install them for your distro"
     fi
   fi
-  require_tool autoconf automake libtool
+  require_tool autoconf automake
+  # Debian installs libtoolize, other distros may have libtool
+  command -v libtool &>/dev/null || command -v libtoolize &>/dev/null \
+    || die "'libtool' not found - install libtool for your distro"
 
   mkdir -p "$deps_dir"
   local src="$SRC_DIR/zvbi"
@@ -163,7 +169,31 @@ build_libzvbi_if_needed() {
   )
 
   log "Bootstrapping libzvbi $ZVBI_VERSION"
-  ( cd "$src" && ./autogen.sh )
+  # zvbi 0.2.44+ requires autoconf 2.71 - check and upgrade if needed
+  local ac_ver
+  ac_ver=$(autoconf --version 2>/dev/null | head -1 | grep -oP '[0-9]+\.[0-9]+' | head -1)
+  local ac_major ac_minor
+  ac_major=$(echo "$ac_ver" | cut -d. -f1)
+  ac_minor=$(echo "$ac_ver" | cut -d. -f2)
+  if [[ "$ac_major" -lt 2 ]] || [[ "$ac_major" -eq 2 && "$ac_minor" -lt 71 ]]; then
+    log "autoconf $ac_ver too old for zvbi (need 2.71+) - installing newer version"
+    local ac_src="$WORK_DIR/src/autoconf-2.71"
+    if [[ ! -d "$ac_src" ]]; then
+      wget -q -P "$WORK_DIR/src" https://ftp.gnu.org/gnu/autoconf/autoconf-2.71.tar.gz
+      tar xzf "$WORK_DIR/src/autoconf-2.71.tar.gz" -C "$WORK_DIR/src"
+    fi
+    ( cd "$ac_src" && ./configure --prefix=/usr/local && make -j"$JOBS" && maybe_sudo make install )
+    log "autoconf upgraded: $(autoconf --version | head -1)"
+  fi
+  # Create missing files that automake requires but aren't in the git repo
+  ( cd "$src"
+    [[ -f README ]] || touch README
+    [[ -f AUTHORS ]] || touch AUTHORS
+    [[ -f NEWS ]]    || touch NEWS
+    [[ -f ChangeLog ]] || touch ChangeLog
+    [[ -f README ]]  || touch README
+    ./autogen.sh
+  )
 
   log "Configuring libzvbi $ZVBI_VERSION"
   ( cd "$src"
@@ -298,6 +328,15 @@ build_ffmpeg_if_needed() {
       --disable-doc                                          \
       --disable-debug                                        \
       --disable-encoders                                     \
+      --disable-decoder=png                                  \
+      --disable-decoder=apng                                 \
+      --disable-encoder=png                                  \
+      --disable-encoder=apng                                 \
+      --disable-parser=png                                   \
+      --disable-demuxer=apng                                 \
+      --disable-demuxer=image_png_pipe                       \
+      --disable-muxer=apng                                   \
+      --disable-muxer=image2                                 \
       --disable-avdevice                                     \
       --enable-pic                                           \
       --disable-lzma                                         \
@@ -340,7 +379,7 @@ hide_system_libs() {
   HIDDEN_SYSTEM_LIBS=()
   for lib in "${libs[@]}"; do
     if [[ -f "$lib" ]]; then
-      sudo mv "$lib" "${lib}.mpvbak"
+      maybe_sudo mv "$lib" "${lib}.mpvbak"
       HIDDEN_SYSTEM_LIBS+=("$lib")
       log "Hidden: $lib"
     fi
@@ -349,7 +388,7 @@ hide_system_libs() {
 
 restore_system_libs() {
   for lib in "${HIDDEN_SYSTEM_LIBS[@]}"; do
-    [[ -f "${lib}.mpvbak" ]] && sudo mv "${lib}.mpvbak" "$lib"
+    [[ -f "${lib}.mpvbak" ]] && maybe_sudo mv "${lib}.mpvbak" "$lib"
   done
   HIDDEN_SYSTEM_LIBS=()
 }
@@ -401,7 +440,7 @@ build_libmpv_tag() {
   fi
   export PKG_CONFIG_LIBDIR="$deps_dir/lib/pkgconfig:$placebo_pc_dir:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig"
 
-  local vaapi_flag="-Dvaapi=enabled"
+  local vaapi_flag="-Dvaapi=auto"
   local v4l2_flag=""
   if [[ "$ARCH" == "aarch64" ]]; then
     vaapi_flag="-Dvaapi=auto"
