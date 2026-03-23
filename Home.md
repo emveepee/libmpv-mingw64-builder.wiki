@@ -1,6 +1,18 @@
 # libmpv-mingw64-builder
 
-A build script that produces a yauiclient-optimised libmpv SDK for Windows x64.
+A set of build scripts that produce yauiclient-optimised libmpv SDKs for Windows x64 and Linux x86_64.
+
+## Platforms
+
+| Platform | Build Script | SDK Format |
+|---|---|---|
+| Windows x64 (MSYS2/MinGW64) | `build-libmpv-mingw64.sh` | `.tar.gz` + `.7z` |
+| Linux x86_64 | `build-libmpv-linux.sh` | `.tar.gz` |
+| macOS | `build-libmpv-macos.sh` | `.tar.gz` |
+
+---
+
+## Windows x64 Downloads
 
 Each build produces three files per mpv version tag:
 
@@ -10,20 +22,19 @@ Each build produces three files per mpv version tag:
 | `libmpv-dll-vX.XX.X.7z` | `libmpv-2.dll` only — for installer DLL swap |
 | `libmpv-runtime-vX.XX.X.tar.gz` | FFmpeg DLLs + `libplacebo-NNN.dll` (manual deploy reference) |
 
----
-
-## Feature profile
+## Windows Feature Profile
 
 - OpenGL render API (`mpv_render_context` / `MPV_RENDER_API_TYPE_OPENGL`)
 - D3D11VA + DXVA2 hardware decoding (copy mode — compatible with OpenGL render path)
 - WASAPI audio output
 - LuaJIT scripting
 - Blu-ray playback (`libbluray`)
-- HTTPS streaming via Windows SChannel (`tls-verify` option supported)
-- Generic x86-64 CPU baseline (SSE2 minimum — runs on all x64 hardware including Intel Atom/Celeron and LibreELEC targets)
+- Teletext subtitles (`libzvbi` — statically linked into avcodec)
+- HTTPS streaming via Windows SChannel
+- Generic x86-64 CPU baseline (SSE2 minimum — runs on all x64 hardware including Intel Atom/Celeron J-series)
 - No Vulkan, no encoders, no capture devices
 
-## MPV versions
+## Windows MPV Versions
 
 | mpv tag | FFmpeg | libplacebo |
 |---|---|---|
@@ -35,40 +46,7 @@ Each build produces three files per mpv version tag:
 
 ---
 
-## SDK tar.gz layout
-
-```
-include/
-  mpv/
-    client.h
-    render.h
-    render_gl.h
-    stream_cb.h
-lib/
-  libmpv-2.dll        ← also present here for convenience
-  libmpv.dll.a        ← MinGW import lib
-  libmpv.lib          ← MSVC import lib
-  libmpv.def          ← export definitions
-  pkgconfig/
-    libmpv.pc
-```
-
-## Runtime tar.gz layout
-
-```
-libmpv-2.dll
-avcodec-NN.dll
-avfilter-NN.dll
-avformat-NN.dll
-avutil-NN.dll
-swresample-N.dll
-swscale-N.dll
-libplacebo-NNN.dll    ← v0.40.0 and v0.41.0 only
-```
-
----
-
-## Downloads
+## Windows Downloads
 
 ### v0.41.0
 
@@ -117,19 +95,14 @@ libplacebo-NNN.dll    ← v0.40.0 and v0.41.0 only
 
 ---
 
-## Build script
+## Windows Build Script
 
 [build-libmpv-mingw64.sh](https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/build-libmpv-mingw64.sh)
 
-Run from an **MSYS2 MinGW64** shell. Make it executable first:
+Run from an **MSYS2 MinGW64** shell:
 
 ```bash
 chmod +x build-libmpv-mingw64.sh
-```
-
-Builds one or more mpv version tags in a single invocation:
-
-```bash
 ./build-libmpv-mingw64.sh v0.41.0 v0.40.0 v0.39.0 v0.38.0 v0.37.0
 ```
 
@@ -150,13 +123,16 @@ pacman -S --needed \
   mingw-w64-x86_64-tools-git
 ```
 
-### Environment overrides
+Note: libzvbi has no MSYS2 package — built from source automatically.
+
+### Environment Overrides
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `FFMPEG6_VERSION` | `6.1.1` | FFmpeg version for mpv < v0.40.0 |
 | `FFMPEG7_VERSION` | `7.1.1` | FFmpeg version for mpv ≥ v0.40.0 |
 | `LIBPLACEBO_VERSION` | `7.351.0` | libplacebo version (source-built, no Vulkan) |
+| `ZVBI_VERSION` | `0.2.44` | libzvbi version (source-built, static) |
 | `WORK_DIR` | `$PWD/work` | Scratch space for sources and builds |
 | `OUT_DIR` | `$PWD/out` | Output directory for tarballs and 7z files |
 | `JOBS` | `nproc` | Parallel build jobs |
@@ -164,12 +140,16 @@ pacman -S --needed \
 
 ### Notes
 
-- Always launch MSYS2 from a **Windows Explorer shortcut**, not from JP Software TCC/LE — TCC intercepts `windres` child processes.
-- The script is fully **resumable** — stamp files prevent redundant rebuilds. Delete a stamp to force a rebuild of that component.
-- `libplacebo` is built from source with Vulkan disabled and all deps statically linked. The resulting DLL depends only on Windows system DLLs.
-- For v0.40.0+ `libplacebo-NNN.dll` is included in the runtime tar.gz. For older tags it is statically linked into `libmpv-2.dll`.
+- Always launch MSYS2 from a **Windows Explorer shortcut**, not from JP Software TCC/LE
+- The script is fully **resumable** — stamp files prevent redundant rebuilds
+- `libplacebo` is built from source with Vulkan disabled and all deps statically linked
+- `libzvbi` is built from source and statically linked into `avcodec-NN.dll`
 
 ---
+
+## Linux
+
+See [[Building-on-Linux]] for the Linux build guide, feature profile and downloads.
 
 ## Using this SDK
 
