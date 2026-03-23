@@ -107,7 +107,7 @@ sudo apt install -y \
   build-essential cmake ninja-build pkg-config git \
   libglfw3-dev libfmt-dev \
   nlohmann-json3-dev zlib1g-dev \
-  libcurl4-openssl-dev    # or libcurl4-gnutls-dev if already installed
+  libcurl4-dev            # headers for whichever libcurl4 NextPVR installed
 ```
 
 Note: `cpr` (C++ HTTP library) is not packaged on most distros and will be fetched automatically via CMake FetchContent during the build.
