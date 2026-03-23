@@ -100,7 +100,25 @@ sudo tar xzf libmpv-runtime-v0.41.0-linux-x86_64.tar.gz -C /usr/local/lib
 sudo ldconfig
 ```
 
-Then build yauiclient pointing at the SDK:
+Install yauiclient build dependencies (x64):
+
+```bash
+sudo apt install -y \
+  build-essential cmake ninja-build pkg-config git \
+  libglfw3-dev libfmt-dev \
+  nlohmann-json3-dev zlib1g-dev \
+  libcurl4-openssl-dev    # or libcurl4-gnutls-dev if already installed
+```
+
+Note: `cpr` (C++ HTTP library) is not packaged on most distros and will be fetched automatically via CMake FetchContent during the build.
+
+Then build yauiclient (x64) using `build-linux.sh` from the yauiclient repo:
+
+```bash
+LIBMPV_SDK_DIR=$HOME/.local ./build-linux.sh Release
+```
+
+Or manually with cmake:
 
 ```bash
 cmake -B build -S /path/to/yauiclient \

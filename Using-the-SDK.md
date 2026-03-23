@@ -1,118 +1,148 @@
 # Using the SDK
 
-This page covers integrating the libmpv SDK built by [build-libmpv-mingw64.sh](Home#build-script) into projects that depend on libmpv.
+This page covers integrating the libmpv SDK from this wiki into yauiclient or other projects.
+
+Download the SDK and runtime tarballs for your platform from [[Home]] (Windows) or [[Building-on-Linux]] (Linux).
 
 ---
 
-## yauiclient
-
-[yauiclient](https://github.com/emveepee/yauiclient) is a C++17 NextPVR media player client using libmpv for playback and OpenGL overlays. Two setup scripts are provided in the yauiclient repository root — one for each toolchain.
-
-### Prerequisites
-
-- A built SDK zip and runtime zip from this wiki (see [[Home]])
-- Copy both zips into the yauiclient project root before running the setup script
-
----
-
-### MSVC / Visual Studio
+## yauiclient on Windows (MSVC)
 
 **Script:** `setup-yauiclient-msvc.bat`
 
-**Additional requirement:** [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` set.
+**Prerequisites:**
+- Visual Studio 2022 with C++ workload
+- [vcpkg](https://github.com/microsoft/vcpkg) installed with `VCPKG_ROOT` set
+- [7-Zip](https://7-zip.org) installed
+- `libmpv-sdk-vX.X.X.tar.gz` and `libmpv-runtime-vX.X.X.tar.gz` in the project root
 
 ```bat
 setup-yauiclient-msvc.bat C:\tools\vcpkg
 ```
 
 What it does:
-
 - Installs `cpr`, `curl`, `glew`, `glfw3`, `nlohmann-json`, `fmt`, `zlib` via vcpkg (x64-windows)
-- Runs `vcpkg integrate install` for MSBuild / Visual Studio
-- Extracts SDK zip → `deps\include\mpv\` and `deps\lib\x64\` (`libmpv.lib`, `mpv.lib`, `libmpv.def`, `libmpv.dll.a`)
-- Extracts runtime zip → `bin\Debug\` and `bin\Release\`
+- Extracts SDK tar.gz → `deps\include\mpv\` and `deps\lib\x64\`
+- Extracts runtime tar.gz → `bin\Debug\` and `bin\Release\`
 - Copies vcpkg release DLLs to both configs, debug DLLs to Debug only
-
-**Expected layout after setup:**
-
-```
-deps\
-  include\mpv\
-    client.h  render.h  render_gl.h  stream_cb.h
-  lib\x64\
-    libmpv.lib   mpv.lib   libmpv.def   libmpv.dll.a
-bin\
-  Debug\
-    libmpv-2.dll  avcodec-NN.dll  ...  cpr.dll  fmt.dll  glew32.dll  ...
-  Release\
-    libmpv-2.dll  avcodec-NN.dll  ...  cpr.dll  fmt.dll  glew32.dll  ...
-```
 
 **Build:**
 
-```
-# Visual Studio — open yauiclient.sln and build normally
-
-# CMake
-cmake -B build -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake
+```bat
+cmake -B build ^
+  -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake ^
+  -DLIBMPV_SDK_DIR=%CD%\deps
 cmake --build build --config Release
 ```
 
+Or open `yauiclient.sln` in Visual Studio and build normally.
+
 ---
 
-### MinGW64 / MSYS2
+## yauiclient on Windows (MinGW64 / MSYS2)
 
 **Script:** `setup-yauiclient-mingw.sh`
 
-Run from an **MSYS2 MinGW64** shell:
+Run from an **MSYS2 MinGW64** shell with `libmpv-sdk-vX.X.X.tar.gz` and `libmpv-runtime-vX.X.X.tar.gz` in the project root:
 
 ```bash
 ./setup-yauiclient-mingw.sh
 ```
 
 What it does:
+- Installs `cpr`, `curl`, `glew`, `glfw`, `nlohmann-json`, `fmt`, `zlib` via pacman
+- Extracts SDK tar.gz → `deps/include/mpv/` and `deps/lib/`
+- Extracts runtime tar.gz → `bin/Debug/` and `bin/Release/`
+- Copies MinGW runtime DLLs (`libcpr`, `libcurl`, `libglew32`, `libglfw3`, `libwinpthread`)
 
-- Installs `cpr`, `curl`, `glew`, `glfw`, `nlohmann-json`, `fmt`, `openssl`, `zlib` and build tools via `pacman --needed`
-- Extracts SDK zip → `deps/include/mpv/` and `deps/lib/` (`libmpv.dll.a`, `libmpv.def`, `libmpv.pc`)
-- Extracts runtime zip → `bin/Debug/` and `bin/Release/`
-- Copies required MinGW runtime DLLs (`libgcc`, `libstdc++`, `libwinpthread`, `libssl`, etc.) to both config dirs
-- Generates `mingw-toolchain-hint.cmake` pointing at the local deps
+Note: `libgcc_s_seh-1.dll` and `libstdc++-6.dll` are **not** needed — libplacebo is built with `-static-libgcc -static-libstdc++` and is self-contained.
 
 **Build:**
 
 ```bash
-# Ninja (recommended)
 cmake -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DPKG_CONFIG_PATH=$PWD/deps/lib/pkgconfig
-cmake --build build
-
-# MinGW Makefiles
-cmake -B build -G "MinGW Makefiles" \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DPKG_CONFIG_PATH=$PWD/deps/lib/pkgconfig
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBMPV_SDK_DIR=$PWD/deps
 cmake --build build
 ```
 
-**Note on OpenSSL:** The MinGW `curl` package links against OpenSSL, so `libssl` and `libcrypto` DLLs are required at runtime. On MSVC, `curl:x64-windows` uses Windows SChannel instead — no OpenSSL needed.
+---
+
+## yauiclient on Linux
+
+**Prerequisites:** Download the SDK and runtime from [[Building-on-Linux]].
+
+```bash
+# Extract SDK to ~/.local
+tar xzf libmpv-sdk-vX.X.X-linux-x86_64.tar.gz -C ~/.local
+
+# Install runtime to /usr/local/lib and run ldconfig
+sudo tar xzf libmpv-runtime-vX.X.X-linux-x86_64.tar.gz -C /usr/local/lib
+sudo ldconfig
+
+# Install runtime system dependencies
+sudo apt install -y libluajit-5.1-2 libjpeg62-turbo libass9 libbluray2
+```
+
+Install yauiclient build dependencies (x64):
+
+```bash
+sudo apt install -y \
+  build-essential cmake ninja-build pkg-config git \
+  libglfw3-dev libfmt-dev \
+  nlohmann-json3-dev zlib1g-dev \
+  libcurl4-openssl-dev    # or libcurl4-gnutls-dev if already installed
+```
+
+Note: `cpr` is fetched automatically via CMake FetchContent if not found as a system package.
+
+**Build:**
+
+```bash
+cmake -B build -S /path/to/yauiclient \
+  -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBMPV_SDK_DIR=$HOME/.local
+cmake --build build --parallel
+```
+
+The resulting binary links against the runtime in `/usr/local/lib` via ldconfig — no `LD_LIBRARY_PATH` needed.
+
+Use `build-linux.sh` in the yauiclient repo to automate this:
+
+```bash
+LIBMPV_SDK_DIR=$HOME/.local ./build-linux.sh Release
+```
+
+### Using the system libmpv (optional)
+
+If you prefer the distro-packaged mpv (no teletext, older version):
+
+```bash
+cmake -B build -S /path/to/yauiclient \
+  -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DYAUICLIENT_USE_SYSTEM_MPV=ON
+cmake --build build --parallel
+```
+
+No extra `.so` files needed — everything resolves through standard system paths.
 
 ---
 
-### Self-signed certificates (NextPVR)
+## Self-signed certificates (NextPVR)
 
-Many NextPVR installations use self-signed TLS certificates on the LAN. Both the cpr HTTP client and libmpv's FFmpeg-based streaming need to be told to skip certificate verification for those setups.
+Many NextPVR installations use self-signed TLS certificates. Both the cpr HTTP client and libmpv's FFmpeg streaming need to skip certificate verification for those setups.
 
 **libmpv** (set before `mpv_initialize`):
 
 ```cpp
-// In UserConfig, add: ssl_verify = true  (default)
-// Then in LibmpvPlayer::init():
 if (!config.ssl_verify) {
-    mpv_set_option_string(mpv, "tls-verify", "no");
+    mpv_set_option_string(mpv_, "tls-verify", "no");
 }
 ```
 
-**cpr** (future session-based path):
+**cpr:**
 
 ```cpp
 cpr::SslOptions sslOpts = cpr::Ssl(cpr::ssl::VerifyPeer{false},
@@ -120,15 +150,21 @@ cpr::SslOptions sslOpts = cpr::Ssl(cpr::ssl::VerifyPeer{false},
 session.SetSslOptions(sslOpts);
 ```
 
-A single `ssl_verify` flag in `yauiclient.conf` controls both. The libmpv path uses Windows SChannel (`Secur32.dll`) — no OpenSSL involved regardless of the TLS setting.
+A single `ssl_verify` flag in `yauiclient.conf` controls both. On Windows, libmpv uses SChannel (`Secur32.dll`) — no OpenSSL involved regardless of the TLS setting.
 
 ---
 
 ## Other projects
 
-To use this SDK in another C++ project, point your build system at:
+To use this SDK in another C++ project:
 
-- **Headers:** `deps/include` (or `deps\include` on Windows)
-- **MSVC link:** `deps\lib\x64\libmpv.lib`
-- **MinGW link:** `-L deps/lib -lmpv` (or `pkg-config --libs libmpv` with `PKG_CONFIG_PATH=deps/lib/pkgconfig`)
-- **Runtime:** copy all DLLs from the runtime zip alongside your executable
+| Platform | Headers | Link | Runtime |
+|---|---|---|---|
+| MSVC | `deps\include` | `deps\lib\x64\libmpv.lib` | Copy runtime DLLs alongside exe |
+| MinGW | `deps/include` | `-L deps/lib -lmpv` | Copy runtime DLLs alongside exe |
+| Linux | `~/.local/include` | `-lmpv` (via pkg-config) | `/usr/local/lib` + ldconfig |
+
+```bash
+# Linux pkg-config usage
+PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig pkg-config --libs --cflags libmpv
+```
