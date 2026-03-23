@@ -1,6 +1,7 @@
 # Building on Linux
 
-libmpv SDK for Linux x86_64, built with VAAPI hardware decoding, teletext support and a clean minimal dependency set.
+libmpv SDK for Linux x86_64, built on Debian 11 (glibc 2.31) for broad compatibility.
+Works on Ubuntu 20.04+, Debian 11+, Linux Mint 20+, and any Debian-based distro with glibc 2.31+.
 
 ---
 
@@ -21,7 +22,7 @@ libmpv SDK for Linux x86_64, built with VAAPI hardware decoding, teletext suppor
 
 | mpv tag | FFmpeg | libplacebo |
 |---|---|---|
-| v0.41.0 | 7.1.1 | source-built (no Vulkan, no avdevice) |
+| v0.41.0 | 7.1.1 | source-built (no Vulkan) |
 | v0.40.0 | 7.1.1 | source-built |
 | v0.39.0 | 6.1.1 | source-built |
 | v0.38.0 | 6.1.1 | source-built |
@@ -29,7 +30,9 @@ libmpv SDK for Linux x86_64, built with VAAPI hardware decoding, teletext suppor
 
 ---
 
-## Downloads
+## Prebuilt Downloads
+
+Built on Debian 11 — compatible with Ubuntu 20.04+, Debian 11+, Mint 20+.
 
 ### v0.41.0
 
@@ -78,7 +81,51 @@ libmpv SDK for Linux x86_64, built with VAAPI hardware decoding, teletext suppor
 
 ---
 
-## Build Script
+## Using the Prebuilt SDK
+
+```bash
+# Download and extract the SDK for your chosen mpv version
+wget https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz
+mkdir -p ~/.local
+tar xzf libmpv-sdk-v0.41.0-linux-x86_64.tar.gz -C ~/.local
+
+# Download and extract the runtime
+wget https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz
+sudo mkdir -p /usr/local/lib
+sudo tar xzf libmpv-runtime-v0.41.0-linux-x86_64.tar.gz -C /usr/local/lib
+sudo ldconfig
+```
+
+Install runtime dependencies:
+
+```bash
+sudo apt install -y \
+  libluajit-5.1-2 \
+  libjpeg62-turbo \
+  libass9 \
+  libbluray2 \
+  libfontconfig1 \
+  libfreetype6 \
+  libharfbuzz0b \
+  liblcms2-2
+```
+
+Then build yauiclient:
+
+```bash
+cmake -B build -S /path/to/yauiclient \
+  -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBMPV_SDK_DIR=$HOME/.local
+cmake --build build --parallel
+sudo cp build/yauiclient /usr/local/bin/
+```
+
+---
+
+## Building from Source
+
+If the prebuilt SDK doesn't work on your distro, build it yourself:
 
 [build-libmpv-linux.sh](https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/build-libmpv-linux.sh)
 
@@ -98,16 +145,15 @@ sudo apt-get install -y \
   libbluray-dev liblcms2-dev libluajit-5.1-dev \
   libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
   libva-dev libvdpau-dev
-  # Note: libplacebo is built from source by the script - no need to install libplacebo-dev
 ```
 
-Remove these dev packages before building to prevent mpv picking them up:
+Remove these dev packages before building:
 
 ```bash
 sudo apt-get remove -y libavdevice-dev libcdio-dev libcdio-paranoia-dev
 ```
 
-**Note on libcurl:** If you see a conflict between `libcurl4-gnutls-dev` and `libcurl4-openssl-dev`, keep whichever is already installed — both work fine for libmpv. Pin it to prevent conflicts:
+**Note on libcurl:** If you see a conflict between `libcurl4-gnutls-dev` and `libcurl4-openssl-dev`, keep whichever is already installed and pin it:
 
 ```bash
 sudo apt-mark hold libcurl4-gnutls-dev   # or libcurl4-openssl-dev
@@ -122,7 +168,7 @@ sudo pacman -S --needed \
   libass freetype2 fribidi harfbuzz \
   libbluray lcms2 luajit \
   fontconfig libjpeg-turbo zlib libpng \
-  libplacebo libva libvdpau
+  libva libvdpau
 ```
 
 ### Environment Overrides
@@ -140,10 +186,10 @@ sudo pacman -S --needed \
 
 ### Notes
 
-- libplacebo is built from source with Vulkan disabled — avoids pulling in `libavdevice`, `libcaca`, `libSDL2` and FireWire libraries
-- libzvbi is built from source and statically linked into `avcodec-NN.so` — no extra `.so` to ship
-- The script is fully **resumable** — stamp files prevent redundant rebuilds
-- Remove `libavdevice-dev` and `libcdio-dev` before building — mpv's meson finds them by scanning `/usr/lib` directly, bypassing PKG_CONFIG_PATH
+- libplacebo is built from source with Vulkan disabled
+- libzvbi is built from source and statically linked into `avcodec-NN.so`
+- Remove `libavdevice-dev` and `libcdio-dev` before building
+- The script auto-upgrades autoconf if the system version is too old for zvbi
 
 ### Proxmox VM Recommended Settings
 
@@ -152,9 +198,7 @@ sudo pacman -S --needed \
 | CPU | 8 cores, type: `host` |
 | RAM | 16 GB, balloon: disabled |
 | Disk | 40 GB SSD/NVMe |
-| Guest OS | Ubuntu 22.04 or Debian 12 |
-
-Set `balloon: 0` to prevent memory reclaim during linking.
+| Guest OS | Debian 11 for maximum compatibility |
 
 ---
 
@@ -178,6 +222,7 @@ lib/
 
 ```
 libmpv.so.2
+libplacebo.so.351
 libavcodec.so.NN
 libavfilter.so.NN
 libavformat.so.NN
@@ -186,12 +231,4 @@ libswresample.so.N
 libswscale.so.N
 ```
 
-Install the runtime libs to `/usr/local/lib` so yauiclient runs directly:
-
-```bash
-sudo cp libmpv.so* libplacebo.so* /usr/local/lib/
-sudo ldconfig
-./yauiclient
-```
-
-The source-built `libplacebo.so.351` coexists safely with any system libplacebo since the sonames differ.
+Install runtime to `/usr/local/lib` and run `sudo ldconfig`. The source-built `libplacebo.so.351` coexists safely with any system libplacebo since the sonames differ.
