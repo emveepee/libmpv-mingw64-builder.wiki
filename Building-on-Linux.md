@@ -3,6 +3,8 @@
 libmpv SDK for Linux x86_64, built on Debian 11 (glibc 2.31) for broad compatibility.
 Works on Ubuntu 20.04+, Debian 11+, Linux Mint 20+, and any Debian-based distro with glibc 2.31+.
 
+> **Raspberry Pi / ARM builds** are in development. aarch64 support is planned for a future release.
+
 ---
 
 ## Feature Profile
@@ -84,19 +86,64 @@ Built on Debian 11 — compatible with Ubuntu 20.04+, Debian 11+, Mint 20+.
 ## Using the Prebuilt SDK
 
 ```bash
-# Download and extract the SDK for your chosen mpv version
+# Download SDK and runtime for your chosen mpv version
 wget https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz
+wget https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz
+
+# Extract SDK to ~/.local
 mkdir -p ~/.local
 tar xzf libmpv-sdk-v0.41.0-linux-x86_64.tar.gz -C ~/.local
 
-# Download and extract the runtime
-wget https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz
+# Install runtime to /usr/local/lib
 sudo mkdir -p /usr/local/lib
 sudo tar xzf libmpv-runtime-v0.41.0-linux-x86_64.tar.gz -C /usr/local/lib
 sudo ldconfig
 ```
 
-Install runtime dependencies:
+Then build yauiclient pointing at the SDK:
+
+```bash
+cmake -B build -S /path/to/yauiclient \
+  -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBMPV_SDK_DIR=$HOME/.local
+cmake --build build --parallel
+```
+
+---
+
+## Building on Debian-based Systems
+
+For Ubuntu 20.04+, Debian 11+, Linux Mint 20+ and derivatives.
+
+### Install Prerequisites
+
+```bash
+sudo apt-get install -y \
+  build-essential nasm yasm pkg-config \
+  meson ninja-build cmake git \
+  autoconf automake libtool gettext \
+  libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
+  libbluray-dev liblcms2-dev libluajit-5.1-dev \
+  libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
+  libva-dev libvdpau-dev
+```
+
+Remove these dev packages to prevent mpv picking them up:
+
+```bash
+sudo apt-get remove -y libavdevice-dev libcdio-dev libcdio-paranoia-dev
+```
+
+**Note on libcurl:** Only one curl SSL backend dev package can be installed at a time. Keep whichever is already present:
+
+```bash
+sudo apt-mark hold libcurl4-gnutls-dev   # or libcurl4-openssl-dev
+```
+
+### Runtime Dependencies
+
+These need to be present on any machine running yauiclient:
 
 ```bash
 sudo apt install -y \
@@ -110,56 +157,33 @@ sudo apt install -y \
   liblcms2-2
 ```
 
-Then build yauiclient:
-
-```bash
-cmake -B build -S /path/to/yauiclient \
-  -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DLIBMPV_SDK_DIR=$HOME/.local
-cmake --build build --parallel
-sudo cp build/yauiclient /usr/local/bin/
-```
-
----
-
-## Building from Source
-
-If the prebuilt SDK doesn't work on your distro, build it yourself:
-
-[build-libmpv-linux.sh](https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/build-libmpv-linux.sh)
+### Build
 
 ```bash
 chmod +x build-libmpv-linux.sh
 ./build-libmpv-linux.sh v0.41.0 v0.40.0 v0.39.0 v0.38.0 v0.37.0
 ```
 
-### Prerequisites - Ubuntu/Debian
+If you only need a specific mpv version and want to save time, the FFmpeg build is stamped and reused — building a single tag after the first full run is much faster.
 
-```bash
-sudo apt-get install -y \
-  build-essential nasm yasm pkg-config \
-  meson ninja-build cmake git \
-  autoconf automake libtool gettext \
-  libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
-  libbluray-dev liblcms2-dev libluajit-5.1-dev \
-  libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
-  libva-dev libvdpau-dev
-```
+### Proxmox VM Settings
 
-Remove these dev packages before building:
+A minimal VM is sufficient — the prebuilt FFmpeg stamps mean subsequent builds only rebuild mpv itself:
 
-```bash
-sudo apt-get remove -y libavdevice-dev libcdio-dev libcdio-paranoia-dev
-```
+| Setting | Value |
+|---|---|
+| CPU | 4 cores, type: `host` |
+| RAM | 4 GB (3 GB is workable), balloon: disabled |
+| Disk | 20 GB SSD |
+| Guest OS | Debian 11 for maximum compatibility |
 
-**Note on libcurl:** If you see a conflict between `libcurl4-gnutls-dev` and `libcurl4-openssl-dev`, keep whichever is already installed and pin it:
+`balloon: 0` prevents memory reclaim during linking which can cause OOM kills.
 
-```bash
-sudo apt-mark hold libcurl4-gnutls-dev   # or libcurl4-openssl-dev
-```
+---
 
-### Prerequisites - Arch Linux
+## Building on Arch Linux
+
+### Install Prerequisites
 
 ```bash
 sudo pacman -S --needed \
@@ -171,7 +195,29 @@ sudo pacman -S --needed \
   libva libvdpau
 ```
 
-### Environment Overrides
+Remove conflicting packages:
+
+```bash
+sudo pacman -R libavdevice 2>/dev/null || true
+```
+
+### Build
+
+```bash
+chmod +x build-libmpv-linux.sh
+./build-libmpv-linux.sh v0.41.0
+```
+
+---
+
+## Building on Other Distributions
+
+> **TBA** — guides for Fedora/RHEL, openSUSE and other RPM-based distros are planned.
+> The `build-libmpv-linux.sh` script should work on most distributions with equivalent packages installed. The main requirements are meson 0.60+, ninja, nasm, and the development headers listed above.
+
+---
+
+## Build Script Environment Overrides
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -184,51 +230,29 @@ sudo pacman -S --needed \
 | `INSTALL_PREFIX` | `$HOME/.local` | Optional install prefix |
 | `JOBS` | `nproc` | Parallel build jobs |
 
-### Notes
+---
 
-- libplacebo is built from source with Vulkan disabled
-- libzvbi is built from source and statically linked into `avcodec-NN.so`
-- Remove `libavdevice-dev` and `libcdio-dev` before building
-- The script auto-upgrades autoconf if the system version is too old for zvbi
+## Build Script Notes
 
-### Proxmox VM Recommended Settings
-
-| Setting | Value |
-|---|---|
-| CPU | 8 cores, type: `host` |
-| RAM | 16 GB, balloon: disabled |
-| Disk | 40 GB SSD/NVMe |
-| Guest OS | Debian 11 for maximum compatibility |
+- libplacebo is built from source with Vulkan disabled — avoids pulling in `libavdevice`, `libcaca`, `libSDL2` and FireWire libraries
+- libzvbi is built from source and statically linked into `avcodec-NN.so` — no extra `.so` to ship
+- The script auto-upgrades autoconf if the system version is too old for zvbi (Debian 11 ships 2.69, zvbi needs 2.71+)
+- The script is fully **resumable** — stamp files prevent redundant rebuilds. Delete a stamp to force a rebuild of that component
+- Remove `libavdevice-dev` and `libcdio-dev` before building — mpv's meson finds them by scanning `/usr/lib` directly
 
 ---
 
-## SDK Layout
+## SDK and Runtime Layout
 
 ```
-include/
-  mpv/
-    client.h
-    render.h
-    render_gl.h
-    stream_cb.h
-lib/
-  libmpv.so.2
-  libmpv.so        -> symlink
-  pkgconfig/
-    libmpv.pc
+SDK:
+include/mpv/client.h  render.h  render_gl.h  stream_cb.h
+lib/libmpv.so.2  libmpv.so  pkgconfig/libmpv.pc
+
+Runtime (/usr/local/lib/):
+libmpv.so.2  libplacebo.so.351
+libavcodec.so.NN  libavfilter.so.NN  libavformat.so.NN
+libavutil.so.NN  libswresample.so.N  libswscale.so.N
 ```
 
-## Runtime Layout
-
-```
-libmpv.so.2
-libplacebo.so.351
-libavcodec.so.NN
-libavfilter.so.NN
-libavformat.so.NN
-libavutil.so.NN
-libswresample.so.N
-libswscale.so.N
-```
-
-Install runtime to `/usr/local/lib` and run `sudo ldconfig`. The source-built `libplacebo.so.351` coexists safely with any system libplacebo since the sonames differ.
+The source-built `libplacebo.so.351` coexists safely with any system libplacebo since the sonames differ. Run `sudo ldconfig` after installing to `/usr/local/lib`.
