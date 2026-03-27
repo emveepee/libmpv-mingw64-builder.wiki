@@ -38,7 +38,7 @@ Download the SDK tarball for your platform from the [Building libmpv](Building-o
 
 Also download the matching runtime tarball — you will need it to run yauiclient.
 
-> **macOS alternative:** You can use the Homebrew system mpv instead of the SDK tarball — see [macOS](#macos) below. The SDK build includes teletext support; the Homebrew build may not.
+> **macOS alternative:** You can use the Homebrew system mpv instead of the SDK tarball — see [Using system libmpv](#using-system-libmpv-linux-and-macos) below. The SDK build includes teletext support; the Homebrew build may not.
 
 The SDK tarball contains:
 
@@ -55,16 +55,34 @@ macOS:
 ./lib/libmpv.2.dylib  ./lib/libmpv.dylib  ./lib/pkgconfig/libmpv.pc
 ```
 
-Extract the SDK tarball to the `sdk/` directory in the repo root:
+### Linux
 
-**Linux / macOS:**
 ```bash
-tar xzf libmpv-sdk-vX.X.X-linux-x86_64.tar.gz -C sdk/
-# or for macOS:
-tar xzf libmpv-sdk-vX.X.X-macos-x86_64.tar.gz -C sdk/
+# Download SDK and runtime tarballs
+curl -L -o /tmp/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz
+curl -L -o /tmp/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz
+
+# Extract SDK to sdk/
+tar xzf /tmp/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz -C sdk/
 ```
 
-**Windows:**
+### macOS
+
+```bash
+# Download SDK and runtime tarballs
+curl -L -o /tmp/libmpv-sdk-v0.41.0-macos-x86_64.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-macos-x86_64.tar.gz
+curl -L -o /tmp/libmpv-runtime-v0.41.0-macos-x86_64.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-macos-x86_64.tar.gz
+
+# Extract SDK to sdk/
+tar xzf /tmp/libmpv-sdk-v0.41.0-macos-x86_64.tar.gz -C sdk/
+```
+
+### Windows
+
 ```bat
 7z x libmpv-sdk-vX.X.X-windows-x86_64.tar.gz -o sdk\
 ```
@@ -103,7 +121,6 @@ brew install cmake ninja pkg-config curl glfw fmt nlohmann-json zlib
 ```
 
 > `cpr` is fetched automatically by CMake via FetchContent.
-> If using the Homebrew system mpv instead of the SDK tarball, also install: `brew install mpv`
 
 ### Windows (MSVC)
 
@@ -164,7 +181,6 @@ Output: `bin/Release/yauiclient`
 **Option A — SDK tarball (with teletext support):**
 
 ```bash
-export PKG_CONFIG_PATH="$PWD/sdk/lib/pkgconfig:$PKG_CONFIG_PATH"
 cmake -B build/macos-Release -S . \
   -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -217,7 +233,7 @@ Place the runtime libs **next to the yauiclient executable** in `bin/Release/`
 so the `$ORIGIN` rpath finds them at runtime — do not install them system-wide.
 
 ```bash
-tar xzf libmpv-runtime-vX.X.X-linux-x86_64.tar.gz -C bin/Release/
+tar xzf libmpv-runtime-v0.41.0-linux-x86_64.tar.gz -C bin/Release/
 ```
 
 ### macOS
@@ -226,7 +242,7 @@ Place the runtime dylibs **next to the yauiclient binary** so the
 `@executable_path` rpath finds them:
 
 ```bash
-tar xzf libmpv-runtime-vX.X.X-macos-x86_64.tar.gz -C build/macos-Release/
+tar xzf /tmp/libmpv-runtime-v0.41.0-macos-x86_64.tar.gz -C build/macos-Release/
 ```
 
 If using Option B (Homebrew system mpv) no runtime tarball is needed —

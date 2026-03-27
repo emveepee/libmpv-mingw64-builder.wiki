@@ -91,16 +91,18 @@ Built on Debian 11 — compatible with Ubuntu 20.04+, Debian 11+, Mint 20+.
 
 ```bash
 # Download SDK and runtime for your chosen mpv version
-wget https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz
-wget https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz
+curl -L -o /tmp/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz
+curl -L -o /tmp/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz
 
 # Extract SDK to ~/.local
 mkdir -p ~/.local
-tar xzf libmpv-sdk-v0.41.0-linux-x86_64.tar.gz -C ~/.local
+tar xzf /tmp/libmpv-sdk-v0.41.0-linux-x86_64.tar.gz -C ~/.local
 
 # Install runtime to /usr/local/lib
 sudo mkdir -p /usr/local/lib
-sudo tar xzf libmpv-runtime-v0.41.0-linux-x86_64.tar.gz -C /usr/local/lib
+sudo tar xzf /tmp/libmpv-runtime-v0.41.0-linux-x86_64.tar.gz -C /usr/local/lib
 sudo ldconfig
 ```
 
@@ -284,9 +286,9 @@ Built on macOS 15.2 (Sequoia) with deployment target 13.0 — compatible with ma
 
 ```bash
 # Download SDK and runtime
-curl -L -o libmpv-sdk-v0.41.0-macos-x86_64.tar.gz \
+curl -L -o /tmp/libmpv-sdk-v0.41.0-macos-x86_64.tar.gz \
   https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-macos-x86_64.tar.gz
-curl -L -o libmpv-runtime-v0.41.0-macos-x86_64.tar.gz \
+curl -L -o /tmp/libmpv-runtime-v0.41.0-macos-x86_64.tar.gz \
   https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-macos-x86_64.tar.gz
 
 # Extract SDK to ~/.local
