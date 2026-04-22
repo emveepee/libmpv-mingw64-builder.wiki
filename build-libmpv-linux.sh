@@ -327,6 +327,8 @@ build_ffmpeg_if_needed() {
       --disable-programs                                     \
       --disable-doc                                          \
       --disable-debug                                        \
+      --cpu=generic                                          \
+      --enable-runtime-cpudetect                             \
       --disable-encoders                                     \
       --disable-decoder=png                                  \
       --disable-decoder=apng                                 \

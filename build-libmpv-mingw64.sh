@@ -129,8 +129,8 @@ export PATH="/mingw64/bin:$PATH"
 export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
 # Ivy Bridge baseline (AVX1 + SSE4.2, no AVX2)
-export CFLAGS="${CFLAGS:--O2 -march=ivybridge -mno-avx2 -mtune=generic}"
-export CXXFLAGS="${CXXFLAGS:--O2 -march=ivybridge -mno-avx2 -mtune=generic}"
+export CFLAGS="${CFLAGS:--O2 -march=x86-64 -mtune=generic}"
+export CXXFLAGS="${CXXFLAGS:--O2 -march=x86-64 -mtune=generic}"
 
 # ---------------------------------------------------------------------------
 # apply_patches <repo_dir> <patch_subdir_name>
@@ -212,6 +212,7 @@ build_ffmpeg_if_needed() {
       --disable-doc                 \
       --disable-debug               \
       --cpu=generic                 \
+      --enable-runtime-cpudetect    \
       --disable-encoders            \
       --disable-avdevice            \
       --disable-decoder=png         \
