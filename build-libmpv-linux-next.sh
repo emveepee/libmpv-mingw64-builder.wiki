@@ -14,16 +14,26 @@
 #
 # Feature profile:
 #   OpenGL render API, VAAPI hwdec (x86_64) / V4L2M2M hwdec (aarch64),
-#   LuaJIT, Blu-ray, teletext (libzvbi), network + local playback.
+#   LuaJIT, software AV1 decode (libdav1d), teletext (libzvbi),
+#   network + local playback.
 #   X11 AND Wayland display output (single SDK serves both).
 #   ALSA, PulseAudio, PipeWire audio output.
 #   No Vulkan, no encoders, no capture devices.
 #
+# Optional features (NOT built by default — flag set to 'disabled' in the
+# meson invocation below; edit the script to enable for a developer build):
+#   Blu-ray playback (libbluray) - explicitly disabled because Debian 12 and
+#     Ubuntu 26.04 ship incompatible libbluray SONAMEs (.so.2 vs .so.3),
+#     making bundling impractical, and because libbluray itself depends on
+#     a libxml2 ABI version that isn't on Ubuntu 26.04. Developers wanting
+#     Blu-ray support locally should change -Dlibbluray=disabled to enabled
+#     in build_libmpv_tag() and ensure libbluray-dev is installed.
+#
 # Distribution model: the runtime tarball bundles libplacebo, libdisplay-info,
-# libjpeg.so.62, libluajit-5.1.so.2 and libbluray.so.2 alongside the FFmpeg
+# libjpeg.so.62, libluajit-5.1.so.2 and libdav1d.so.6 alongside the FFmpeg
 # .so files, so the same SDK works on Debian 12, Ubuntu 24.04, Ubuntu 26.04,
 # Debian 13 and any other glibc-2.36+ distro without per-distro dependency
-# tweaks. Users who need a different libmpv build (e.g. for newer libbluray
+# tweaks. Users who need a different libmpv build (e.g. with Blu-ray support
 # or extra features) can supply their own and skip the bundled runtime.
 #
 # Target mpv:  v0.41.0 (default when no tag given).
@@ -42,28 +52,32 @@
 #     build-essential nasm yasm pkg-config meson ninja-build cmake git \
 #     autoconf automake libtool gettext autopoint \
 #     libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
-#     libbluray-dev liblcms2-dev libluajit-5.1-dev \
+#     liblcms2-dev libluajit-5.1-dev \
 #     libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
+#     libdav1d-dev \
 #     libva-dev libvdpau-dev libegl1-mesa-dev libgl1-mesa-dev libgbm-dev libdrm-dev \
 #     libwayland-dev wayland-protocols libxkbcommon-dev \
 #     libx11-dev libxext-dev libxrandr-dev libxpresent-dev libxss-dev \
 #     libpipewire-0.3-dev libpulse-dev libasound2-dev \
-#     hwdata \
+#     hwdata patchelf \
 #     python3-pip
+#   # Optional: libbluray-dev   (enables Blu-ray playback in mpv)
 #
 # Prerequisites - Arch (rolling, always recent enough):
 #   sudo pacman -S --needed \
 #     base-devel nasm yasm pkgconf meson ninja cmake git \
 #     autoconf automake libtool gettext autopoint \
 #     libass freetype2 fribidi harfbuzz \
-#     libbluray lcms2 luajit \
+#     lcms2 luajit \
 #     fontconfig libjpeg-turbo zlib libpng \
+#     dav1d \
 #     libva libvdpau mesa libdrm \
 #     wayland wayland-protocols libxkbcommon \
 #     libx11 libxext libxrandr libxpresent libxss \
 #     pipewire libpulse alsa-lib \
-#     hwdata \
+#     hwdata patchelf \
 #     python
+#   # Optional: libbluray   (enables Blu-ray playback in mpv)
 #
 # Usage:
 #   ./build-libmpv-linux-next.sh                     # default: v0.41.0 + FFmpeg 8.1
@@ -512,6 +526,7 @@ build_ffmpeg_if_needed() {
       --disable-lzma                                         \
       --disable-bzlib                                        \
       --enable-libzvbi                                       \
+      --enable-libdav1d                                      \
       --extra-cflags="-I${zvbi_deps}/include"                \
       --extra-ldflags="-L${zvbi_deps}/lib -Wl,-Bstatic -lzvbi -lpng -Wl,-Bdynamic" \
       --enable-swresample                                    \
@@ -525,6 +540,19 @@ build_ffmpeg_if_needed() {
 
   find "$deps_dir/lib" -name "libavcodec.so*" | grep -q . \
     || die "FFmpeg $ver build produced no libavcodec.so"
+
+  # Bake RUNPATH=$ORIGIN into each FFmpeg .so so that, e.g., libavcodec
+  # finds libdav1d in the same directory it lives in. Threading the rpath
+  # through configure --extra-ldflags is unreliable (shell-vs-Make-vs-libtool
+  # expansion of the literal '$ORIGIN' string is fragile across versions);
+  # using patchelf post-install is deterministic.
+  command -v patchelf >/dev/null || die "patchelf not installed - apt install patchelf"
+  for so in "$deps_dir/lib"/lib*.so.*; do
+    [[ -f "$so" && ! -L "$so" ]] || continue
+    patchelf --set-rpath '$ORIGIN' "$so" \
+      || die "patchelf failed on $so"
+  done
+  log "FFmpeg $ver: patched RUNPATH=\$ORIGIN on $(find "$deps_dir/lib" -maxdepth 1 -name 'lib*.so.*' -not -type l | wc -l) library files"
 
   log "FFmpeg $ver built successfully"
   echo "$ver" > "$stamp"
@@ -636,7 +664,7 @@ build_libmpv_tag() {
       -Dgl=enabled                    \
       -Dlua=luajit                    \
       -Dlcms2=enabled                 \
-      -Dlibbluray=enabled             \
+      -Dlibbluray=disabled            \
       $vaapi_flag                     \
       $v4l2_flag                      \
       -Dx11=enabled                   \
@@ -662,6 +690,7 @@ build_libmpv_tag() {
       -Dopenal=disabled               \
       -Djack=disabled                 \
       -Dsixel=disabled                \
+      -Dc_link_args='-Wl,-rpath,$ORIGIN' \
       "${version_suffix_flag[@]}"
   )
 
@@ -726,10 +755,12 @@ PC
   # Ubuntu 26.04 / Debian 13 / future Ubuntu LTS:
   #   libjpeg.so.62        - Debian ships .62 (legacy IJG-API), Ubuntu 26.04 has .8
   #   libluajit-5.1.so.2   - Not installed by default on Ubuntu 26.04
-  #   libbluray.so.2       - Ubuntu 26.04 has libbluray.so.3 (SONAME bumped)
-  # Bundling preserves runtime ABI across all glibc-2.36+ distros without
-  # requiring the user to apt-install matching dev packages.
-  for sysso in libjpeg.so.62 libluajit-5.1.so.2 libbluray.so.2; do
+  #   libdav1d.so.6        - Ubuntu 26.04 has libdav1d.so.7 (SONAME bumped)
+  # libbluray is excluded entirely — explicitly -Dlibbluray=disabled in the
+  # mpv meson setup above. Ubuntu 26.04 has libbluray.so.3 (SONAME bumped
+  # from .2) and the libbluray.so.2 in Debian 12 has a libxml2 ABI dep that
+  # Ubuntu 26.04 doesn't ship. Easier to just not link it.
+  for sysso in libjpeg.so.62 libluajit-5.1.so.2 libdav1d.so.6; do
     found=""
     for libpath in /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/lib64 /usr/lib; do
       if [[ -f "$libpath/$sysso" ]]; then

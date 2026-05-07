@@ -9,6 +9,8 @@ Custom libmpv SDK builds for yauiclient with teletext support (libzvbi) and hard
 Built on Debian 11 (glibc 2.31) for broad compatibility.
 Works on Ubuntu 20.04+, Debian 11+, Linux Mint 20+, and any Debian-based distro with glibc 2.31+.
 
+> **On Ubuntu 24.04 or newer, prefer the [Debian 12 X11+Wayland build](#linux-x86_64-debian-12-build-x11wayland) below.** It uses FFmpeg 8.x, supports Wayland, and is the active Phase 8 target. This legacy section remains for users on older distros (Ubuntu 22.04 and earlier).
+
 > **Raspberry Pi / ARM builds** are in development. aarch64 support is planned for a future release.
 
 ### Feature Profile
@@ -238,6 +240,166 @@ chmod +x build-libmpv-linux.sh
 
 > **TBA** — guides for Fedora/RHEL, openSUSE and other RPM-based distros are planned.
 > The `build-libmpv-linux.sh` script should work on most distributions with equivalent packages installed. The main requirements are meson 0.60+, ninja, nasm, and the development headers listed above.
+
+---
+
+## Linux x86_64 (Debian 12 build, X11+Wayland)
+
+Forward-looking build for modern desktop Linux. Built on Debian 12 (glibc 2.36) with FFmpeg 8.x and explicit X11 + Wayland support so the same SDK serves both display servers.
+
+Works on Debian 12+, Ubuntu 24.04+, Ubuntu 26.04+, Fedora 38+, openSUSE Leap 15.5+, and any other distribution with glibc ≥ 2.36.
+
+> **Use this build on Ubuntu 24.04 or newer.** For Ubuntu 22.04 or older — or any distro still on glibc 2.31 — use the legacy x86_64 build above.
+
+### Feature Profile
+
+- OpenGL render API (`mpv_render_context` / `MPV_RENDER_API_TYPE_OPENGL`)
+- VAAPI hardware decoding (Intel/AMD)
+- VDPAU hardware decoding (NVIDIA)
+- **X11 AND Wayland display output (single SDK serves both)**
+- ALSA, PulseAudio and PipeWire audio output
+- LuaJIT scripting
+- Blu-ray playback (`libbluray`)
+- Teletext subtitles (`libzvbi` — statically linked into avcodec)
+- Generic x86-64 CPU baseline (SSE2 minimum)
+- No Vulkan, no encoders, no capture devices
+
+The runtime tarball bundles libplacebo, libdisplay-info, libjpeg.so.62, libluajit-5.1.so.2 and libbluray.so.2 alongside the FFmpeg .so files, so the same SDK runs on Debian 12, Ubuntu 24.04, Ubuntu 26.04, Debian 13 and any other glibc-2.36+ distro without per-distro dependency tweaks.
+
+### MPV Versions
+
+| mpv tag | FFmpeg | libplacebo | wayland-protocols | libdisplay-info |
+|---|---|---|---|---|
+| v0.41.0 | 8.1 | source-built (no Vulkan) | 1.47 (source-built) | 0.2.0 (source-built) |
+
+---
+
+### Prebuilt Downloads (Linux Debian 12, X11+Wayland)
+
+Built on Debian 12 — runs on Debian 12+, Ubuntu 24.04+, and any glibc-2.36+ distro.
+
+#### v0.41.0
+
+| File | Link |
+|---|---|
+| SDK | [libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz](https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz) |
+| SDK SHA256 | [libmpv-sdk-v0.41.0-linux-x86_64-debian12.sha256](https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64-debian12.sha256) |
+| Runtime | [libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz](https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz) |
+| Runtime SHA256 | [libmpv-runtime-v0.41.0-linux-x86_64-debian12.sha256](https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64-debian12.sha256) |
+
+---
+
+### Using the Prebuilt SDK (Debian 12, X11+Wayland)
+
+```bash
+# Download SDK and runtime
+curl -L -o /tmp/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz
+curl -L -o /tmp/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz \
+  https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz
+
+# Extract SDK to ~/.local
+mkdir -p ~/.local
+tar xzf /tmp/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz -C ~/.local
+
+# Install runtime to /usr/local/lib
+sudo mkdir -p /usr/local/lib
+sudo tar xzf /tmp/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz -C /usr/local/lib
+sudo ldconfig
+```
+
+Install yauiclient build dependencies on Ubuntu 24.04+ / Debian 12+:
+
+```bash
+sudo apt install -y \
+  build-essential cmake ninja-build pkg-config git \
+  libglfw3-dev libfmt-dev \
+  nlohmann-json3-dev zlib1g-dev \
+  libcurl4-openssl-dev
+```
+
+Then build yauiclient:
+
+```bash
+LIBMPV_SDK_DIR=$HOME/.local ./build-linux.sh Release
+```
+
+### Building the Debian 12 SDK from Source
+
+#### Install Prerequisites
+
+```bash
+sudo apt-get install -y \
+  build-essential nasm yasm pkg-config \
+  meson ninja-build cmake git \
+  autoconf automake libtool gettext autopoint \
+  libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
+  libbluray-dev liblcms2-dev libluajit-5.1-dev \
+  libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
+  libva-dev libvdpau-dev \
+  libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdrm-dev \
+  libwayland-dev wayland-protocols libxkbcommon-dev \
+  libx11-dev libxext-dev libxrandr-dev libxpresent-dev libxss-dev \
+  libpipewire-0.3-dev libpulse-dev libasound2-dev \
+  hwdata
+```
+
+Remove dev packages that confuse the build:
+
+```bash
+sudo apt-get remove -y libavdevice-dev libcdio-dev libcdio-paranoia-dev
+```
+
+**Note on libcurl:** Only one curl SSL backend dev package can be installed at a time. Keep whichever is already present:
+
+```bash
+sudo apt-mark hold libcurl4-gnutls-dev   # or libcurl4-openssl-dev
+```
+
+#### Build
+
+```bash
+chmod +x build-libmpv-linux-next.sh
+./build-libmpv-linux-next.sh             # default: v0.41.0 with FFmpeg 8.1
+./build-libmpv-linux-next.sh v0.41.0     # explicit tag
+```
+
+Output tarballs land in `out/` with the `-debian12` suffix:
+- `libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz`
+- `libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz`
+
+#### What the runtime tarball contains
+
+The runtime is self-sufficient — it bundles every dynamic dependency that has an unstable SONAME between Debian 12 (build base) and modern targets:
+
+| File | Source | Reason |
+|---|---|---|
+| `libmpv.so.2*` | source-built | the main library |
+| `libavcodec.so.62`, `libavformat.so.62`, `libavutil.so.60`, `libavfilter.so.11`, `libswresample.so.6`, `libswscale.so.9` | source-built | FFmpeg 8.1 |
+| `libplacebo.so.351*` | source-built | newer than distro versions, no Vulkan |
+| `libdisplay-info.so.2*` | source-built | not in Debian 12 main archive |
+| `libjpeg.so.62*` | bundled from build container | Ubuntu 26.04 has only libjpeg.so.8 |
+| `libluajit-5.1.so.2*` | bundled from build container | not installed by default on Ubuntu 26.04 |
+| `libbluray.so.2*` | bundled from build container | Ubuntu 26.04 has libbluray.so.3 (SONAME bumped) |
+
+Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpulse, libpipewire, libX11 + extensions) resolves to the system Ubuntu/Debian packages — those have stable SONAMEs across recent releases.
+
+#### Build Script Environment Overrides
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FFMPEG8_VERSION` | `8.1` | FFmpeg 8.x version (used by all mpv tags) |
+| `FFMPEG7_VERSION` | `7.1.1` | FFmpeg 7.x — legacy fallback |
+| `FFMPEG6_VERSION` | `6.1.1` | FFmpeg 6.x — legacy fallback |
+| `LIBPLACEBO_VERSION` | `7.351.0` | libplacebo (source-built, no Vulkan) |
+| `LIBDISPLAY_INFO_VERSION` | `0.2.0` | libdisplay-info (source-built) |
+| `WAYLAND_PROTOCOLS_VERSION` | `1.47` | wayland-protocols (source-built — adds color-management-v1 needed by mpv 0.41) |
+| `ZVBI_VERSION` | `0.2.44` | libzvbi (source-built, static into avcodec) |
+| `TARBALL_SUFFIX` | `-debian12` | suffix appended to output tarball names |
+| `WORK_DIR` | `$PWD/work` | scratch space |
+| `OUT_DIR` | `$PWD/out` | output tarballs |
+| `INSTALL_PREFIX` | `$HOME/.local` | optional install prefix |
+| `JOBS` | `nproc` | parallel build jobs |
 
 ---
 
