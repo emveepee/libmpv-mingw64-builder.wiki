@@ -291,38 +291,65 @@ Built on Debian 12 — runs on Debian 12+, Ubuntu 24.04+, and any glibc-2.36+ di
 
 ### Using the Prebuilt SDK (Debian 12, X11+Wayland)
 
+The yauiclient build system expects the libmpv SDK and runtime to be extracted into `sdk/` inside the yauiclient repo root. The CMake build then consumes the SDK from there directly, and `tools/build-linux.sh` propagates the runtime `.so` files into `bin/$BUILD_TYPE/` alongside the binary.
+
 ```bash
-# Download SDK and runtime
+# From inside the yauiclient repo root
+cd /path/to/yauiclient
+
+# Download SDK and runtime tarballs
 curl -L -o /tmp/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz \
   https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz
 curl -L -o /tmp/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz \
   https://raw.githubusercontent.com/wiki/emveepee/libmpv-mingw64-builder/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz
 
-# Extract SDK to ~/.local
-mkdir -p ~/.local
-tar xzf /tmp/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz -C ~/.local
+# Extract SDK (provides include/ and lib/libmpv.so + pkgconfig)
+mkdir -p sdk
+tar xzf /tmp/libmpv-sdk-v0.41.0-linux-x86_64-debian12.tar.gz -C sdk/
 
-# Install runtime to /usr/local/lib
-sudo mkdir -p /usr/local/lib
-sudo tar xzf /tmp/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz -C /usr/local/lib
-sudo ldconfig
+# Extract runtime INTO sdk/lib (alongside libmpv.so so the linker resolves
+# transitive deps like libplacebo, libdisplay-info, libdav1d, libluajit, etc.)
+tar xzf /tmp/libmpv-runtime-v0.41.0-linux-x86_64-debian12.tar.gz -C sdk/lib/
+
+# Sanity check - sdk/lib should now contain libmpv.so plus all bundled deps
+ls sdk/lib/
 ```
+
+You should see `libmpv.so`, `libmpv.so.2`, `libmpv.so.2.5.0`, `libavcodec.so.62`, `libavformat.so.62`, `libavutil.so.60`, `libavfilter.so.11`, `libswresample.so.6`, `libswscale.so.9`, `libplacebo.so.360`, `libdisplay-info.so.2`, `libjpeg.so.62`, `libluajit-5.1.so.2`, `libdav1d.so.6`, and a `pkgconfig/` directory.
 
 Install yauiclient build dependencies on Ubuntu 24.04+ / Debian 12+:
 
 ```bash
+# Base packages (X11 build)
 sudo apt install -y \
   build-essential cmake ninja-build pkg-config git \
   libglfw3-dev libfmt-dev \
   nlohmann-json3-dev zlib1g-dev \
-  libcurl4-openssl-dev
+  libcurl4-openssl-dev libluajit-5.1-dev libass-dev \
+  libxss-dev libxpresent-dev
+
+# Add for Wayland builds
+sudo apt install -y libwayland-dev wayland-protocols
 ```
 
 Then build yauiclient:
 
 ```bash
-LIBMPV_SDK_DIR=$HOME/.local ./build-linux.sh Release
+# X11 build (default)
+./tools/build-linux.sh Release
+
+# Or Wayland build
+./tools/build-linux.sh Release --wayland
 ```
+
+The build script picks up the SDK from `sdk/` automatically (no `LIBMPV_SDK_DIR` env var needed), and copies `libmpv.so` plus the runtime `.so` files from `sdk/lib/` into `bin/Release/`. The output binary at `bin/Release/yauiclient` carries `RUNPATH=$ORIGIN`, so it finds its bundled libraries without any `LD_LIBRARY_PATH`:
+
+```bash
+cd bin/Release
+./yauiclient
+```
+
+The whole `bin/Release/` directory is relocatable — copy it anywhere, the binary runs.
 
 ### Building the Debian 12 SDK from Source
 
@@ -370,17 +397,19 @@ Output tarballs land in `out/` with the `-debian12` suffix:
 
 #### What the runtime tarball contains
 
-The runtime is self-sufficient — it bundles every dynamic dependency that has an unstable SONAME between Debian 12 (build base) and modern targets:
+The runtime is self-sufficient — it bundles every dynamic dependency that has an unstable SONAME between Debian 12 (build base) and modern targets, and every `.so` file carries `RUNPATH=$ORIGIN` so it finds its siblings without needing `LD_LIBRARY_PATH` or `ldconfig`:
 
 | File | Source | Reason |
 |---|---|---|
 | `libmpv.so.2*` | source-built | the main library |
 | `libavcodec.so.62`, `libavformat.so.62`, `libavutil.so.60`, `libavfilter.so.11`, `libswresample.so.6`, `libswscale.so.9` | source-built | FFmpeg 8.1 |
-| `libplacebo.so.351*` | source-built | newer than distro versions, no Vulkan |
+| `libplacebo.so.360*` | source-built | newer than older distro versions, no Vulkan |
 | `libdisplay-info.so.2*` | source-built | not in Debian 12 main archive |
 | `libjpeg.so.62*` | bundled from build container | Ubuntu 26.04 has only libjpeg.so.8 |
 | `libluajit-5.1.so.2*` | bundled from build container | not installed by default on Ubuntu 26.04 |
-| `libbluray.so.2*` | bundled from build container | Ubuntu 26.04 has libbluray.so.3 (SONAME bumped) |
+| `libdav1d.so.6*` | bundled from build container | Ubuntu 26.04 has libdav1d.so.7 (SONAME bumped) |
+
+**Blu-ray support is not included** — Debian 12 ships `libbluray.so.2` while Ubuntu 26.04 ships `libbluray.so.3`, and the Debian 12 build also has a libxml2 ABI dependency (`LIBXML2_2.4.30` symbol versioning) that Ubuntu 26.04 has dropped. Bundling either across distros isn't practical. The build script disables libbluray support via `-Dlibbluray=disabled` in the meson invocation. Developers needing Blu-ray support locally can change that flag and ensure `libbluray-dev` is installed at build time — they'll get a libmpv that links against their local SONAME, and they'll need to make sure the build environment matches the deployment environment.
 
 Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpulse, libpipewire, libX11 + extensions) resolves to the system Ubuntu/Debian packages — those have stable SONAMEs across recent releases.
 
@@ -391,7 +420,7 @@ Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpu
 | `FFMPEG8_VERSION` | `8.1` | FFmpeg 8.x version (used by all mpv tags) |
 | `FFMPEG7_VERSION` | `7.1.1` | FFmpeg 7.x — legacy fallback |
 | `FFMPEG6_VERSION` | `6.1.1` | FFmpeg 6.x — legacy fallback |
-| `LIBPLACEBO_VERSION` | `7.351.0` | libplacebo (source-built, no Vulkan) |
+| `LIBPLACEBO_VERSION` | `7.360.1` | libplacebo (source-built, no Vulkan) |
 | `LIBDISPLAY_INFO_VERSION` | `0.2.0` | libdisplay-info (source-built) |
 | `WAYLAND_PROTOCOLS_VERSION` | `1.47` | wayland-protocols (source-built — adds color-management-v1 needed by mpv 0.41) |
 | `ZVBI_VERSION` | `0.2.44` | libzvbi (source-built, static into avcodec) |

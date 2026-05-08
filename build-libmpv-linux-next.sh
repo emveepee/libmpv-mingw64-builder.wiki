@@ -90,7 +90,7 @@
 #   FFMPEG7_VERSION    FFmpeg 7.x version (default: 7.1.1) - legacy fallback
 #   FFMPEG6_VERSION    FFmpeg 6.x version (default: 6.1.1) - legacy fallback
 #   ZVBI_VERSION       libzvbi version    (default: 0.2.44)
-#   LIBPLACEBO_VERSION libplacebo version (default: 7.351.0)
+#   LIBPLACEBO_VERSION libplacebo version (default: 7.360.1)
 #   LIBDISPLAY_INFO_VERSION libdisplay-info version (default: 0.2.0)
 #   WAYLAND_PROTOCOLS_VERSION wayland-protocols version (default: 1.47)
 #   CUSTOM_PATCH_DIR   directory with ffmpeg/ and/or mpv/ patch subdirs
@@ -126,7 +126,7 @@ FFMPEG6_VERSION="${FFMPEG6_VERSION:-6.1.1}"
 FFMPEG7_VERSION="${FFMPEG7_VERSION:-7.1.1}"
 FFMPEG8_VERSION="${FFMPEG8_VERSION:-8.1}"
 ZVBI_VERSION="${ZVBI_VERSION:-0.2.44}"
-LIBPLACEBO_VERSION="${LIBPLACEBO_VERSION:-7.351.0}"
+LIBPLACEBO_VERSION="${LIBPLACEBO_VERSION:-7.360.1}"
 LIBDISPLAY_INFO_VERSION="${LIBDISPLAY_INFO_VERSION:-0.2.0}"
 WAYLAND_PROTOCOLS_VERSION="${WAYLAND_PROTOCOLS_VERSION:-1.47}"
 CUSTOM_PATCH_DIR="${CUSTOM_PATCH_DIR:-}"
