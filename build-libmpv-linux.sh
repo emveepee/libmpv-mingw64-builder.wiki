@@ -20,7 +20,7 @@
 #     libbluray-dev liblcms2-dev libluajit-5.1-dev \
 #     libfontconfig-dev libjpeg-dev zlib1g-dev \
 #     libplacebo-dev libva-dev libvdpau-dev \
-#     libpng-dev python3-pip
+#     libpng-dev python3-pip patchelf
 #
 # Prerequisites - Arch:
 #   sudo pacman -S --needed \
@@ -29,7 +29,7 @@
 #     libass freetype2 fribidi harfbuzz \
 #     libbluray lcms2 luajit \
 #     fontconfig libjpeg-turbo zlib libpng \
-#     libplacebo libva libvdpau python
+#     libplacebo libva libvdpau python patchelf
 #
 # Usage:
 #   ./build-libmpv-linux.sh v0.41.0 [v0.40.0 ...]
@@ -358,6 +358,19 @@ build_ffmpeg_if_needed() {
   find "$deps_dir/lib" -name "libavcodec.so*" | grep -q . \
     || die "FFmpeg $ver build produced no libavcodec.so"
 
+  # Bake RUNPATH=$ORIGIN into each FFmpeg .so so that, e.g., libavcodec
+  # finds its own siblings (or transitive deps shipped alongside) in the
+  # same directory. Threading the rpath through configure --extra-ldflags
+  # is unreliable across shell/Make/libtool expansion of the literal
+  # '$ORIGIN' string; using patchelf post-install is deterministic.
+  command -v patchelf >/dev/null || die "patchelf not installed - apt install patchelf"
+  for so in "$deps_dir/lib"/lib*.so.*; do
+    [[ -f "$so" && ! -L "$so" ]] || continue
+    patchelf --set-rpath '$ORIGIN' "$so" \
+      || die "patchelf failed on $so"
+  done
+  log "FFmpeg $ver: patched RUNPATH=\$ORIGIN on $(find "$deps_dir/lib" -maxdepth 1 -name 'lib*.so.*' -not -type l | wc -l) library files"
+
   log "FFmpeg $ver built successfully"
   echo "$ver" > "$stamp"
 }
@@ -482,6 +495,7 @@ build_libmpv_tag() {
       -Dopenal=disabled               \
       -Djack=disabled                 \
       -Dsixel=disabled                \
+      -Dc_link_args='-Wl,-rpath,$ORIGIN' \
       "${version_suffix_flag[@]}"
   )
 
