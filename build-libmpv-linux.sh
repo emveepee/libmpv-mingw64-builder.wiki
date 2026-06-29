@@ -332,6 +332,7 @@ build_ffmpeg_if_needed() {
       --disable-encoders                                     \
       --disable-decoder=png                                  \
       --disable-decoder=apng                                 \
+      --disable-decoder=magicyuv                             \
       --disable-encoder=png                                  \
       --disable-encoder=apng                                 \
       --disable-parser=png                                   \

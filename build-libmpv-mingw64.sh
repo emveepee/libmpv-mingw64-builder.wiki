@@ -12,7 +12,7 @@
 #
 # Feature profile:
 #   OpenGL render API, D3D11VA + DXVA2 hwdec, LuaJIT, Blu-ray,
-#   network + local playback, Ivy Bridge CPU baseline.
+#   network + local playback, generic x86-64 CPU baseline with runtime CPU detection.
 #   No Vulkan, no encoders, no capture devices.
 #
 # Prerequisites - install once in MSYS2 MinGW64 shell:
@@ -40,7 +40,7 @@
 #   JP Software TCC/LE -- TCC intercepts windres child processes otherwise.
 #
 # Usage:
-#   ./build-libmpv-yauiclient.sh v0.41.0 [v0.40.0 ...]
+#   ./build-libmpv-mingw64.sh v0.41.0 [v0.40.0 ...]
 #
 # Environment overrides (all optional):
 #   FFMPEG6_VERSION  FFmpeg 6.x version (default: 6.1.1) - used for mpv < v0.40.0
@@ -128,9 +128,9 @@ mkdir -p "$SRC_DIR" "$BUILD_DIR" "$OUT_DIR"
 export PATH="/mingw64/bin:$PATH"
 export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
-# Ivy Bridge baseline (AVX1 + SSE4.2, no AVX2)
-export CFLAGS="${CFLAGS:--O2 -march=x86-64 -mtune=generic}"
-export CXXFLAGS="${CXXFLAGS:--O2 -march=x86-64 -mtune=generic}"
+# Generic x86-64 baseline with runtime CPU detection (SSE2 minimum, uses CPUID at runtime)
+export CFLAGS="${CFLAGS:--O2 -march=ivybridge -mno-avx2 -mtune=generic}"
+export CXXFLAGS="${CXXFLAGS:--O2 -march=ivybridge -mno-avx2 -mtune=generic}"
 
 # ---------------------------------------------------------------------------
 # apply_patches <repo_dir> <patch_subdir_name>
@@ -212,11 +212,12 @@ build_ffmpeg_if_needed() {
       --disable-doc                 \
       --disable-debug               \
       --cpu=generic                 \
-      --enable-runtime-cpudetect    \
+      --enable-runtime-cpudetect   \
       --disable-encoders            \
       --disable-avdevice            \
       --disable-decoder=png         \
-      --disable-decoder=apng        \
+      --disable-decoder=apng         \
+      --disable-decoder=magicyuv    \
       --disable-encoder=png         \
       --disable-encoder=apng        \
       --disable-parser=png          \
@@ -391,7 +392,13 @@ build_libzvbi_if_needed() {
     log "Installing autoconf/automake..."
     pacman -S --needed --noconfirm autoconf automake libtool gettext gettext-devel gettext
   fi
-  ( cd "$src" && ./autogen.sh )
+  ( cd "$src"
+    [[ -f README ]] || touch README
+    [[ -f AUTHORS ]] || touch AUTHORS
+    [[ -f NEWS ]]    || touch NEWS
+    [[ -f ChangeLog ]] || touch ChangeLog
+    ./autogen.sh
+  )
 
   log "Configuring libzvbi $ZVBI_VERSION (static only, no VBI capture devices)"
 

@@ -518,6 +518,7 @@ build_ffmpeg_if_needed() {
       --disable-encoder=apng                                 \
       --disable-parser=png                                   \
       --disable-demuxer=apng                                 \
+      --disable-decoder=magicyuv                             \
       --disable-demuxer=image_png_pipe                       \
       --disable-muxer=apng                                   \
       --disable-muxer=image2                                 \
