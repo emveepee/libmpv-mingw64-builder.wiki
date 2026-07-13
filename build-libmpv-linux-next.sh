@@ -227,14 +227,14 @@ apply_patches() {
     # silently applying somewhere it was never verified against.
     if [[ -n "$current_version" ]]; then
       local min_ver
-      min_ver="$(grep -m1 -oE '^# *min-version: *[0-9][0-9.]*' "$p" 2>/dev/null | grep -oE '[0-9][0-9.]*$')"
+      min_ver="$(grep -m1 -oE '^# *min-version: *[0-9][0-9.]*' "$p" 2>/dev/null | grep -oE '[0-9][0-9.]*$' || true)"
       if [[ -n "$min_ver" ]] && ! version_ge "$current_version" "$min_ver"; then
         log "  skipping $(basename "$p") - requires >= $min_ver, building $current_version"
         continue
       fi
     fi
     echo "  patch: $(basename "$p")"
-    if ( cd "$repo" && patch -p1 < "$p" ); then
+    if ( cd "$repo" && patch -p1 -N --verbose < "$p" ); then
       any_applied=1
     else
       any_failed=1
