@@ -1,0 +1,111 @@
+--- a/libavcodec/packet.c	2026-07-08 22:38:42.724009133 +0000
++++ b/libavcodec/packet.c	2026-07-08 22:39:20.910704497 +0000
+@@ -20,18 +20,82 @@
+  */
+ 
+ #include <string.h>
++#include <stdatomic.h>
+ 
+ #include "libavutil/avassert.h"
+ #include "libavutil/avutil.h"
++#include "libavutil/buffer_internal.h"
+ #include "libavutil/intreadwrite.h"
++#include "libavutil/log.h"
+ #include "libavutil/mathematics.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/rational.h"
++#include "libavutil/time.h"
+ 
+ #include "defs.h"
+ #include "packet.h"
+ #include "packet_internal.h"
+ 
++/* yauiclient/NextPVR diagnostic: track the true create/destroy balance
++ * of buffers allocated by av_packet_make_refcounted() specifically -
++ * confirmed via WinDbg breakpoint (real resolved stack, not inferred
++ * from an unresolved VS profiler label) to be the dominant contributor
++ * to observed long-session memory growth on live MPEG-2/DVB streams.
++ * mpv's own demux_packet wrapper recycling was independently confirmed
++ * healthy (flat, stable in_flight over 26+ minute sessions), and this
++ * function's own gross allocation rate was independently confirmed
++ * stable/non-accelerating over the same timescale - yet real net heap
++ * growth persists in this exact branch. That combination is consistent
++ * with a buffer whose AVBufferRef wrapper gets properly recycled while
++ * an EXTRA reference on the underlying AVBuffer (taken somewhere
++ * downstream, e.g. by a decoder thread via av_buffer_ref(), never
++ * matched by a corresponding av_buffer_unref()) keeps refcount above
++ * zero forever, so the buffer's actual data is never freed even though
++ * every AVBufferRef pointing at it individually looks properly handled.
++ *
++ * To test this without touching generic libavutil/buffer.c (used by
++ * essentially everything in the process - far too broad/risky to patch
++ * directly), we wrap the free callback on just the buffers THIS
++ * function creates. If "created" and "freed" diverge and keep growing
++ * apart over a long session, that directly confirms the extra-reference
++ * theory for this specific call site.
++ */
++atomic_llong g_yaui_buf_created = 0;
++atomic_llong g_yaui_buf_freed   = 0;
++
++struct yaui_buf_diag_ctx {
++    void (*orig_free)(void *opaque, uint8_t *data);
++    void *orig_opaque;
++};
++
++static void yaui_buf_diag_free(void *opaque, uint8_t *data)
++{
++    struct yaui_buf_diag_ctx *ctx = opaque;
++    atomic_fetch_add(&g_yaui_buf_freed, 1);
++    if (ctx->orig_free)
++        ctx->orig_free(ctx->orig_opaque, data);
++    av_free(ctx);
++}
++
++static void yaui_buf_diag_maybe_log(void)
++{
++    static _Atomic int64_t s_last_log_us = 0;
++    int64_t now = av_gettime_relative();
++    int64_t last = atomic_load(&s_last_log_us);
++    if (now - last < 1000000)
++        return;
++    if (!atomic_compare_exchange_strong(&s_last_log_us, &last, now))
++        return; // another thread already logged this tick
++
++    long long created = atomic_load(&g_yaui_buf_created);
++    long long freed    = atomic_load(&g_yaui_buf_freed);
++
++    av_log(NULL, AV_LOG_WARNING,
++           "yaui_diag: refcounted_buf created=%lld freed=%lld "
++           "outstanding=%lld\n",
++           created, freed, created - freed);
++}
++
+ #if FF_API_INIT_PACKET
+ void av_init_packet(AVPacket *pkt)
+ {
+@@ -505,6 +569,25 @@
+ 
+     pkt->data = pkt->buf->data;
+ 
++    /* yauiclient/NextPVR diagnostic: wrap the free callback so we know
++     * for certain when this specific buffer's data is actually released,
++     * as opposed to just when its AVBufferRef wrapper gets recycled. */
++    {
++        struct yaui_buf_diag_ctx *ctx = av_mallocz(sizeof(*ctx));
++        if (ctx) {
++            ctx->orig_free   = pkt->buf->buffer->free;
++            ctx->orig_opaque = pkt->buf->buffer->opaque;
++            pkt->buf->buffer->free   = yaui_buf_diag_free;
++            pkt->buf->buffer->opaque = ctx;
++            atomic_fetch_add(&g_yaui_buf_created, 1);
++        }
++        /* if the av_mallocz failed, we just skip tracking this one buffer
++         * rather than fail the whole allocation for a diagnostic-only
++         * feature - av_packet_make_refcounted's actual job (the buffer
++         * itself) already succeeded above. */
++    }
++    yaui_buf_diag_maybe_log();
++
+     return 0;
+ }
+ 

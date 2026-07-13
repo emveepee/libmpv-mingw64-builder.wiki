@@ -113,18 +113,81 @@ mkdir -p "$SRC_DIR" "$BUILD_DIR" "$OUT_DIR"
 # ---------------------------------------------------------------------------
 # apply_patches
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# version_ge <a> <b> - true (0) if version a >= version b.
+# Strips a leading 'v' from either argument. Uses sort -V (version sort)
+# rather than string/numeric comparison, since naive comparison gets
+# multi-digit version parts wrong (e.g. "0.9.0" vs "0.10.0" - lexically
+# '9' > '1', which is the wrong answer for a version comparison).
+# ---------------------------------------------------------------------------
+version_ge() {
+  local a="${1#v}" b="${2#v}"
+  [[ "$a" == "$b" ]] && return 0
+  local highest
+  highest="$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1)"
+  [[ "$highest" == "$a" ]]
+}
+
 apply_patches() {
-  local repo="$1" subdir="$2"
+  local repo="$1" subdir="$2" current_version="${3:-}"
   [[ -z "$CUSTOM_PATCH_DIR" ]] && return 0
   local patch_dir="$CUSTOM_PATCH_DIR/$subdir"
-  [[ -d "$patch_dir" ]] || return 0
+  if [[ ! -d "$patch_dir" ]]; then
+    # CUSTOM_PATCH_DIR is set but this specific subdir (ffmpeg/ or mpv/)
+    # doesn't exist under it - almost always means the patch file was
+    # dropped directly in CUSTOM_PATCH_DIR instead of CUSTOM_PATCH_DIR/$subdir.
+    # This used to fail silently (no log line at all, patches just never
+    # applied); flag it loudly instead since a silently-unpatched build
+    # is much worse than a noisy warning.
+    if [[ -n "$(find "$CUSTOM_PATCH_DIR" -maxdepth 1 -name '*.patch' 2>/dev/null)" ]]; then
+      log "WARNING: found *.patch file(s) directly in $CUSTOM_PATCH_DIR but"
+      log "         expected them under $patch_dir - these will NOT be applied."
+      log "         Move them into: $patch_dir"
+    fi
+    return 0
+  fi
   log "Applying $subdir patches from $patch_dir"
   shopt -s nullglob
+  local any_applied=0
+  local any_failed=0
   for p in "$patch_dir"/*.patch; do
+    # Optional gating: a patch file may declare a minimum version it
+    # applies to via a header comment on one of its first few lines:
+    #   # min-version: 0.40.0
+    # Patches written against a specific FFmpeg/mpv source structure can
+    # fail to apply - or in the worst case apply "successfully" against
+    # coincidentally-similar-looking but structurally different older
+    # code - if the same CUSTOM_PATCH_DIR is reused across builds
+    # targeting different versions (e.g. testing against v0.41.0 but
+    # also building an older v0.37.0 for production, which may not even
+    # have the source files/functions a newer-version-specific patch
+    # expects). This lets a patch opt in to being skipped outright,
+    # loudly, rather than either failing to apply (aborting the whole
+    # build, per the die below) or - worse - silently applying somewhere
+    # it was never verified against.
+    if [[ -n "$current_version" ]]; then
+      local min_ver
+      min_ver="$(grep -m1 -oE '^# *min-version: *[0-9][0-9.]*' "$p" 2>/dev/null | grep -oE '[0-9][0-9.]*$')"
+      if [[ -n "$min_ver" ]] && ! version_ge "$current_version" "$min_ver"; then
+        log "  skipping $(basename "$p") - requires >= $min_ver, building $current_version"
+        continue
+      fi
+    fi
     echo "  patch: $(basename "$p")"
-    ( cd "$repo" && patch -p1 < "$p" )
+    if ( cd "$repo" && patch -p1 < "$p" ); then
+      any_applied=1
+    else
+      any_failed=1
+      log "ERROR: patch failed to apply: $(basename "$p")"
+    fi
   done
   shopt -u nullglob
+  if [[ $any_failed -eq 1 ]]; then
+    die "One or more $subdir patches failed to apply (see .rej files in $repo). Aborting build rather than silently compiling unpatched source."
+  fi
+  if [[ $any_applied -eq 0 ]]; then
+    log "WARNING: $patch_dir exists but contained no *.patch files"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -308,7 +371,7 @@ build_ffmpeg_if_needed() {
     git checkout "n${ver}"
   )
 
-  apply_patches "$ff_src" "ffmpeg"
+  apply_patches "$ff_src" "ffmpeg" "$ver"
 
   ( cd "$ff_src" && make distclean >/dev/null 2>&1 || true )
 
@@ -438,7 +501,7 @@ build_libmpv_tag() {
     git submodule update --init --recursive
   )
 
-  apply_patches "$mpv_src" "mpv"
+  apply_patches "$mpv_src" "mpv" "$tag"
 
   rm -rf "$build_dir" "$stage_dir"
   mkdir -p "$build_dir" "$stage_dir"

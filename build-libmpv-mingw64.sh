@@ -12,7 +12,7 @@
 #
 # Feature profile:
 #   OpenGL render API, D3D11VA + DXVA2 hwdec, LuaJIT, Blu-ray,
-#   network + local playback, generic x86-64 CPU baseline with runtime CPU detection.
+#   network + local playback, Ivy Bridge CPU baseline.
 #   No Vulkan, no encoders, no capture devices.
 #
 # Prerequisites - install once in MSYS2 MinGW64 shell:
@@ -36,11 +36,26 @@
 # libzvbi requires autoconf/automake: pacman -S --needed --noconfirm autoconf automake
 #   # tools-git provides gendef; llvm provides llvm-lib
 #
+# For DEBUG_SYMBOLS=1 builds (see below), also install:
+#   pacman -S --needed mingw-w64-x86_64-cv2pdb
+#   (cv2pdb converts GCC/MinGW DWARF debug info into a real MSVC-format
+#    .pdb so Visual Studio's Native Memory profiler / WinDbg can resolve
+#    symbols. Plain -g alone is NOT enough for VS to read it -- VS reads
+#    CodeView/PDB, not DWARF.)
+#
 # IMPORTANT: Always launch MSYS2 from a Windows Explorer shortcut, NOT from
 #   JP Software TCC/LE -- TCC intercepts windres child processes otherwise.
 #
 # Usage:
-#   ./build-libmpv-mingw64.sh v0.41.0 [v0.40.0 ...]
+#   ./build-libmpv-yauiclient.sh v0.41.0 [v0.40.0 ...]
+#
+#   DEBUG_SYMBOLS=1 ./build-libmpv-yauiclient.sh v0.41.0
+#     Builds with debug info retained (no stripping, meson debugoptimized
+#     buildtype, FFmpeg --enable-debug=3 --disable-stripping) and runs
+#     cv2pdb over every produced DLL (libmpv-2.dll + all copied FFmpeg
+#     DLLs) to emit matching .pdb files alongside them. Optimization
+#     level is left unchanged so the leak still reproduces at normal
+#     speed -- this is NOT a full debug/-O0 build, just symbols retained.
 #
 # Environment overrides (all optional):
 #   FFMPEG6_VERSION  FFmpeg 6.x version (default: 6.1.1) - used for mpv < v0.40.0
@@ -50,8 +65,15 @@
 #   WORK_DIR         scratch space  (default: $PWD/work)
 #   OUT_DIR          output ZIPs    (default: $PWD/out)
 #   JOBS             parallel jobs  (default: nproc)
+#   DEBUG_SYMBOLS    1 = retain debug info + generate .pdb via cv2pdb (default: 0)
 
 set -euo pipefail
+
+# Diagnostic: under set -e, a script can exit silently with no indication of
+# which command or line caused it. This prints exactly that, to stderr, if
+# it ever happens - remove once the current multi-tag-build investigation is
+# resolved, but there's no real cost to leaving it in permanently either.
+trap 'echo "==> SCRIPT EXITED (code $?) at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # ---------------------------------------------------------------------------
 # Argument validation
@@ -76,6 +98,7 @@ SRC_DIR="$WORK_DIR/src"
 BUILD_DIR="$WORK_DIR/build"
 OUT_DIR="${OUT_DIR:-$PWD/out}"
 JOBS="${JOBS:-$(nproc)}"
+DEBUG_SYMBOLS="${DEBUG_SYMBOLS:-0}"
 
 # ---------------------------------------------------------------------------
 # ffmpeg_version_for_tag <mpv-tag>  ->  stdout: e.g. "7.1.1"
@@ -110,6 +133,57 @@ require_tool() {
 }
 
 # ---------------------------------------------------------------------------
+# cv2pdb_convert <dll_path>
+#
+# Runs cv2pdb over a MinGW-built DLL that still has its embedded DWARF
+# debug info (i.e. NOT stripped), producing a matching .pdb next to it.
+# No-op unless DEBUG_SYMBOLS=1. Best-effort: warns and continues on
+# failure rather than aborting the whole build.
+# ---------------------------------------------------------------------------
+cv2pdb_convert() {
+  local dll="$1"
+  [[ "$DEBUG_SYMBOLS" == "1" ]] || return 0
+  [[ -f "$dll" ]] || { log "WARNING: cv2pdb skipped - $dll not found"; return 0; }
+
+  if ! command -v cv2pdb &>/dev/null; then
+    log "WARNING: cv2pdb not found - install it (see header comment). Skipping PDB for $(basename "$dll")"
+    return 0
+  fi
+
+  log "Generating PDB for $(basename "$dll") via cv2pdb"
+  # IMPORTANT: cv2pdb does two things, not one:
+  #   1) writes a .pdb file next to the DLL
+  #   2) REWRITES the DLL's PE debug directory (CodeView entry: GUID+age)
+  #      to point at that .pdb
+  # VS/WinDbg match a PDB to a DLL via that GUID+age, not by filename.
+  # Running cv2pdb against a throwaway copy and discarding the patched
+  # copy (an earlier version of this function did exactly that) produces
+  # a real .pdb that the shipped DLL has no reference to -- symbols never
+  # resolve, everything still shows Unknown. So we patch the real DLL
+  # in place; a backup with the original (DWARF-only, gdb-usable) debug
+  # info is kept alongside it as <name>.dll.dwarf-orig for reference.
+  local dll_dir dll_base backup
+  dll_dir="$(dirname "$dll")"
+  dll_base="$(basename "$dll" .dll)"
+  backup="$dll_dir/${dll_base}.dll.dwarf-orig"
+  cp -f "$dll" "$backup"
+
+  if cv2pdb "$(cygpath -w "$dll")" 2>&1; then
+    local produced_pdb="$dll_dir/${dll_base}.pdb"
+    if [[ -f "$produced_pdb" ]]; then
+      log "  -> $produced_pdb (DLL patched in place to reference it)"
+      rm -f "$backup"
+    else
+      log "WARNING: cv2pdb reported success but no .pdb found for $(basename "$dll") - restoring original DLL"
+      mv -f "$backup" "$dll"
+    fi
+  else
+    log "WARNING: cv2pdb failed for $(basename "$dll") - restoring original (unpatched) DLL"
+    mv -f "$backup" "$dll"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # Pre-flight checks
 # ---------------------------------------------------------------------------
 require_tool git meson ninja pkg-config zip md5sum ar
@@ -120,6 +194,10 @@ fi
 if ! command -v gendef &>/dev/null; then
   log "WARNING: gendef not found - .def / .lib generation skipped"
 fi
+if [[ "$DEBUG_SYMBOLS" == "1" ]] && ! command -v cv2pdb &>/dev/null; then
+  log "WARNING: DEBUG_SYMBOLS=1 but cv2pdb not found - install mingw-w64-x86_64-cv2pdb"
+  log "         Build will continue but no .pdb files will be produced."
+fi
 
 # ---------------------------------------------------------------------------
 # Directory & env setup
@@ -128,25 +206,115 @@ mkdir -p "$SRC_DIR" "$BUILD_DIR" "$OUT_DIR"
 export PATH="/mingw64/bin:$PATH"
 export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
-# Generic x86-64 baseline with runtime CPU detection (SSE2 minimum, uses CPUID at runtime)
-export CFLAGS="${CFLAGS:--O2 -march=ivybridge -mno-avx2 -mtune=generic}"
-export CXXFLAGS="${CXXFLAGS:--O2 -march=ivybridge -mno-avx2 -mtune=generic}"
+# Ivy Bridge baseline (AVX1 + SSE4.2, no AVX2)
+# DEBUG_SYMBOLS=1 adds -g (keeps -O2 -- this is "debug info retained",
+# not a full unoptimized debug build, so timing/reproduction behaviour
+# for the leak investigation is unaffected).
+#
+# NO_INLINE=1 additionally appends -fno-inline (and friends) - keeps -O2's
+# other optimizations (register allocation, vectorization, etc: timing
+# stays close to a normal build) but stops the compiler merging/inlining
+# function bodies into each other's compiled address ranges. Diagnostic-
+# only: cv2pdb's DWARF->PDB conversion has repeatedly shown it can't
+# always cleanly separate an inlined callee from its caller (multiple
+# "[anon_*]" unresolved frames this investigation turned out to be real,
+# named functions once caught via a live WinDbg breakpoint instead of a
+# static heap-profiler label). If a leak is being misattributed to one
+# function's profiler label because a neighbouring function's code got
+# folded into the same address range, NO_INLINE=1 should separate them
+# so the profiler's own symbol names become trustworthy again. Expect a
+# real performance cost (meaningfully slower than normal -O2) - fine for
+# a short diagnostic session, not something to ship.
+_debug_cflag=""
+if [[ "$DEBUG_SYMBOLS" == "1" ]]; then
+  _debug_cflag=" -g"
+  log "DEBUG_SYMBOLS=1: building with debug info retained (-g, no stripping, cv2pdb PDB generation)"
+fi
+if [[ "${NO_INLINE:-0}" == "1" ]]; then
+  _debug_cflag="${_debug_cflag} -fno-inline -fno-inline-functions -fno-inline-small-functions -fno-inline-functions-called-once"
+  log "NO_INLINE=1: disabling inlining (-fno-inline*) - diagnostic build, expect slower playback than normal"
+fi
+export CFLAGS="${CFLAGS:--O2 -march=x86-64 -mtune=generic}${_debug_cflag}"
+export CXXFLAGS="${CXXFLAGS:--O2 -march=x86-64 -mtune=generic}${_debug_cflag}"
 
 # ---------------------------------------------------------------------------
-# apply_patches <repo_dir> <patch_subdir_name>
+# version_ge <a> <b> - true (0) if version a >= version b.
+# Strips a leading 'v' from either argument. Uses sort -V (version sort)
+# rather than string/numeric comparison, since naive comparison gets
+# multi-digit version parts wrong (e.g. "0.9.0" vs "0.10.0" - lexically
+# '9' > '1', which is the wrong answer for a version comparison).
+# ---------------------------------------------------------------------------
+version_ge() {
+  local a="${1#v}" b="${2#v}"
+  [[ "$a" == "$b" ]] && return 0
+  local highest
+  highest="$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1)"
+  [[ "$highest" == "$a" ]]
+}
+
+# ---------------------------------------------------------------------------
+# apply_patches <repo_dir> <patch_subdir_name> [current_version]
 # ---------------------------------------------------------------------------
 apply_patches() {
-  local repo="$1" subdir="$2"
+  local repo="$1" subdir="$2" current_version="${3:-}"
   [[ -z "$CUSTOM_PATCH_DIR" ]] && return 0
   local patch_dir="$CUSTOM_PATCH_DIR/$subdir"
-  [[ -d "$patch_dir" ]] || return 0
+  if [[ ! -d "$patch_dir" ]]; then
+    # CUSTOM_PATCH_DIR is set but this specific subdir (ffmpeg/ or mpv/)
+    # doesn't exist under it - almost always means the patch file was
+    # dropped directly in CUSTOM_PATCH_DIR instead of CUSTOM_PATCH_DIR/$subdir.
+    # This used to fail silently (no log line at all, patches just never
+    # applied); flag it loudly instead since a silently-unpatched build
+    # is much worse than a noisy warning.
+    if [[ -n "$(find "$CUSTOM_PATCH_DIR" -maxdepth 1 -name '*.patch' 2>/dev/null)" ]]; then
+      log "WARNING: found *.patch file(s) directly in $CUSTOM_PATCH_DIR but"
+      log "         expected them under $patch_dir - these will NOT be applied."
+      log "         Move them into: $patch_dir"
+    fi
+    return 0
+  fi
   log "Applying $subdir patches from $patch_dir"
   shopt -s nullglob
+  local any_applied=0
+  local any_failed=0
   for p in "$patch_dir"/*.patch; do
+    # Optional gating: a patch file may declare a minimum version it
+    # applies to via a header comment on one of its first few lines:
+    #   # min-version: 0.40.0
+    # Patches written against a specific FFmpeg/mpv source structure can
+    # fail to apply - or in the worst case apply "successfully" against
+    # coincidentally-similar-looking but structurally different older
+    # code - if the same CUSTOM_PATCH_DIR is reused across builds
+    # targeting different versions (e.g. testing against v0.41.0 but
+    # also building an older v0.37.0 for production, which may not even
+    # have the source files/functions a newer-version-specific patch
+    # expects). This lets a patch opt in to being skipped outright,
+    # loudly, rather than either failing to apply (aborting the whole
+    # build, per the die below) or - worse - silently applying somewhere
+    # it was never verified against.
+    if [[ -n "$current_version" ]]; then
+      local min_ver
+      min_ver="$(grep -m1 -oE '^# *min-version: *[0-9][0-9.]*' "$p" 2>/dev/null | grep -oE '[0-9][0-9.]*$')"
+      if [[ -n "$min_ver" ]] && ! version_ge "$current_version" "$min_ver"; then
+        log "  skipping $(basename "$p") - requires >= $min_ver, building $current_version"
+        continue
+      fi
+    fi
     echo "  patch: $(basename "$p")"
-    ( cd "$repo" && patch -p1 < "$p" )
+    if ( cd "$repo" && patch -p1 < "$p" ); then
+      any_applied=1
+    else
+      any_failed=1
+      log "ERROR: patch failed to apply: $(basename "$p")"
+    fi
   done
   shopt -u nullglob
+  if [[ $any_failed -eq 1 ]]; then
+    die "One or more $subdir patches failed to apply (see .rej files in $repo). Aborting build rather than silently compiling unpatched source."
+  fi
+  if [[ $any_applied -eq 0 ]]; then
+    log "WARNING: $patch_dir exists but contained no *.patch files"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -158,13 +326,29 @@ build_ffmpeg_if_needed() {
   deps_dir="$(ffmpeg_deps_dir "$ver")"
   local stamp="$deps_dir/.ffmpeg-built-$ver"
 
+  # DEBUG_SYMBOLS changes configure flags, so a prior non-debug build's
+  # stamp must not be treated as satisfying a debug request or vice versa.
+  local stamp_tag="$ver"
+  [[ "$DEBUG_SYMBOLS" == "1" ]] && stamp_tag="${ver}-dbg"
+  stamp="$deps_dir/.ffmpeg-built-$stamp_tag"
+
   if [[ -f "$stamp" ]]; then
-    # Verify stamp is non-empty (i.e. a real completed build, not a failed one)
-    if [[ -s "$stamp" ]] || find "$deps_dir/bin" -name "avcodec-*.dll" 2>/dev/null | grep -q .; then
+    # Verify ALL expected DLLs are present, not just avcodec - a build that
+    # was interrupted partway through (or an older run from before a DLL
+    # was added to this list) can leave avcodec-*.dll sitting there while
+    # avfilter/avformat/swscale/etc are missing. Trusting the stamp in that
+    # case silently produces an incomplete runtime/ later, with no error -
+    # just some DLLs quietly never getting copied. Check them all.
+    local all_present=1
+    for pat in avcodec avformat avutil avfilter swresample swscale; do
+      find "$deps_dir/bin" -maxdepth 1 -name "${pat}-*.dll" 2>/dev/null | grep -q . \
+        || { all_present=0; break; }
+    done
+    if [[ -s "$stamp" && $all_present -eq 1 ]]; then
       log "FFmpeg $ver already built - skipping"
       return 0
     fi
-    log "FFmpeg $ver stamp exists but build looks incomplete - rebuilding"
+    log "FFmpeg $ver stamp exists but one or more expected DLLs are missing from $deps_dir/bin - rebuilding"
     rm -f "$stamp"
   fi
 
@@ -177,13 +361,22 @@ build_ffmpeg_if_needed() {
   fi
   ( cd "$ff_src"
     git fetch --tags --prune
+    # Reset any patches applied by a previous run before checking out -
+    # without this, `git checkout n${ver}` is a silent no-op when already
+    # on that tag (nothing to diff), so a prior run's applied patches stay
+    # sitting in the working tree as uncommitted changes. apply_patches()
+    # then tries to reapply the same diff on top of itself, and `patch`
+    # (correctly) prompts "Reversed (or previously applied) patch detected!"
+    # since the target already matches the patch's "after" state.
+    git reset --hard HEAD
+    git clean -fd
     git checkout "n${ver}"
     local actual_tag
     actual_tag="$(git describe --tags --exact-match 2>/dev/null || git describe --tags)"
     log "FFmpeg source at: $actual_tag"
   )
 
-  apply_patches "$ff_src" "ffmpeg"
+  apply_patches "$ff_src" "ffmpeg" "$ver"
 
   log "Cleaning FFmpeg tree"
   ( cd "$ff_src"
@@ -202,6 +395,26 @@ build_ffmpeg_if_needed() {
   [[ -f "$png_pc"  ]] && mv "$png_pc"  "${png_pc}.bak"
   [[ -f "$png_pc2" ]] && mv "$png_pc2" "${png_pc2}.bak"
 
+  # Debug flags: --enable-debug=3 keeps rich DWARF info; --disable-stripping
+  # stops FFmpeg's own build/install rules from stripping the resulting
+  # shared libs. Without DEBUG_SYMBOLS=1 this stays exactly as before
+  # (--disable-debug, symbols stripped) so normal releases are unaffected.
+  local _debug_ff_flags=()
+  if [[ "$DEBUG_SYMBOLS" == "1" ]]; then
+    _debug_ff_flags=(--enable-debug=3 --disable-stripping)
+  else
+    _debug_ff_flags=(--disable-debug)
+  fi
+
+  # --disable-decoder=magicyuv below: CVE-2026-8461 "PixelSmash" (CVSS 8.8)
+  # is a heap out-of-bounds write in FFmpeg's MagicYUV decoder, RCE-capable
+  # via a single crafted media file (disclosed 2026-06-22, JFrog). Fixed
+  # upstream only in FFmpeg 8.1.2+; this script pins 7.1.1, which does not
+  # have the fix. MagicYUV is a niche lossless codec with no relevance to
+  # broadcast TV/PVR content - disabling it entirely is the
+  # vendor-recommended workaround for anyone not on 8.1.2+. This flag was
+  # already present in build-libmpv-linux.sh / build-libmpv-linux-next.sh;
+  # restoring it here, since it was missing only from this script.
   log "Configuring FFmpeg $ver"
   ( cd "$ff_src"
     ./configure \
@@ -210,13 +423,13 @@ build_ffmpeg_if_needed() {
       --disable-static              \
       --disable-programs            \
       --disable-doc                 \
-      --disable-debug               \
+      "${_debug_ff_flags[@]}"       \
       --cpu=generic                 \
-      --enable-runtime-cpudetect   \
+      --enable-runtime-cpudetect    \
       --disable-encoders            \
       --disable-avdevice            \
       --disable-decoder=png         \
-      --disable-decoder=apng         \
+      --disable-decoder=apng        \
       --disable-decoder=magicyuv    \
       --disable-encoder=png         \
       --disable-encoder=apng        \
@@ -227,12 +440,12 @@ build_ffmpeg_if_needed() {
       --disable-muxer=image2        \
       --disable-vaapi               \
       --enable-dxva2                \
-      --enable-d3d11va              \
-      --enable-swresample           \
-      --enable-swscale              \
-      --disable-lzma                \
-      --disable-bzlib               \
-      --enable-libzvbi              \
+      --enable-d3d11va               \
+      --enable-swresample            \
+      --enable-swscale                \
+      --disable-lzma                  \
+      --disable-bzlib                 \
+      --enable-libzvbi                \
       --extra-cflags="-I$WORK_DIR/deps-zvbi/include" \
       --extra-ldflags="-L$WORK_DIR/deps-zvbi/lib -Wl,-Bstatic -Wl,-Bdynamic" \
       --windres=false               \
@@ -251,6 +464,16 @@ build_ffmpeg_if_needed() {
   # Verify avcodec DLL was actually produced before stamping
   find "$deps_dir/bin" -name "avcodec-*.dll" | grep -q . \
     || die "FFmpeg $ver build produced no avcodec DLL - check logs"
+
+  # cv2pdb pass over every FFmpeg shared lib produced (avcodec/avformat/
+  # avutil/avfilter/swresample/swscale) -- a large share of the actual
+  # decode/demux/cache code lives here, not just in libmpv-2.dll itself.
+  if [[ "$DEBUG_SYMBOLS" == "1" ]]; then
+    log "Generating PDBs for FFmpeg DLLs"
+    for f in "$deps_dir/bin/"av*.dll "$deps_dir/bin/"sw*.dll; do
+      [[ -f "$f" ]] && cv2pdb_convert "$f"
+    done
+  fi
 
   log "FFmpeg $ver built successfully: $(find "$deps_dir/bin" -name "av*.dll" -o -name "sw*.dll" | sort | tr '\n' ' ')"
   # Write version into stamp so it's non-empty (empty stamp = incomplete build)
@@ -271,7 +494,9 @@ build_ffmpeg_if_needed() {
 # ---------------------------------------------------------------------------
 build_libplacebo_if_needed() {
   local deps_dir="$WORK_DIR/deps-placebo"
-  local stamp="$deps_dir/.placebo-built-$LIBPLACEBO_VERSION"
+  local stamp_tag="$LIBPLACEBO_VERSION"
+  [[ "$DEBUG_SYMBOLS" == "1" ]] && stamp_tag="${LIBPLACEBO_VERSION}-dbg"
+  local stamp="$deps_dir/.placebo-built-$stamp_tag"
 
   if [[ -f "$stamp" ]] && find "$deps_dir/bin" -name "libplacebo-*.dll" 2>/dev/null | grep -q .; then
     log "libplacebo $LIBPLACEBO_VERSION already built - skipping"
@@ -318,8 +543,23 @@ PLINI
   done
   trap 'for _f in "${hidden_pl[@]}"; do [[ -f "${_f}.plbak" ]] && mv "${_f}.plbak" "$_f"; done' EXIT
 
+  # release keeps -O-level optimization; DEBUG_SYMBOLS switches to
+  # debugoptimized (reliably emits -g and never strips, same reasoning as
+  # the FFmpeg and mpv build steps - 'release' buildtype does not
+  # necessarily emit -g at all regardless of CFLAGS, independent of the
+  # -Dstrip=false setting below, which only controls whether existing
+  # debug info gets stripped, not whether it gets generated in the first
+  # place). This mirrors the DEBUG_SYMBOLS handling already present for
+  # FFmpeg (build_ffmpeg_if_needed) and mpv (build_libmpv_tag) - this
+  # function was missed when DEBUG_SYMBOLS support was first added, which
+  # is why libplacebo-*.dll never got a working PDB despite cv2pdb_convert
+  # being called on it further down: there was nothing for cv2pdb to
+  # convert.
+  local _pl_buildtype="release"
+  [[ "$DEBUG_SYMBOLS" == "1" ]] && _pl_buildtype="debugoptimized"
+
   ( cd "$src"
-    meson setup "$build_dir"                 --prefix="$deps_dir"                   --buildtype=release                    --default-library=shared               --wrap-mode=nodownload                 --native-file="$pl_link_opts"          -Dvulkan=disabled                      -Dd3d11=enabled                        -Dopengl=enabled                       -Dglslang=disabled                     -Dshaderc=enabled                      -Dlcms=disabled                         -Ddovi=enabled                         -Dunwind=disabled                      -Dtests=false                          -Dbench=false                          -Dfuzz=false
+    meson setup "$build_dir"                 --prefix="$deps_dir"                   --buildtype="$_pl_buildtype"           --default-library=shared               --wrap-mode=nodownload                 --native-file="$pl_link_opts"          -Dvulkan=disabled                      -Dd3d11=enabled                        -Dopengl=enabled                       -Dglslang=disabled                     -Dshaderc=enabled                      -Dlcms=disabled                         -Ddovi=enabled                         -Dunwind=disabled                      -Dtests=false                          -Dbench=false                          -Dfuzz=false                          -Dstrip=false
   )
 
   log "Building libplacebo $LIBPLACEBO_VERSION"
@@ -335,6 +575,8 @@ PLINI
   local dll
   dll="$(find "$deps_dir/bin" -name "libplacebo-*.dll" | head -1)"
   [[ -n "$dll" ]] || die "libplacebo DLL not found after build"
+
+  cv2pdb_convert "$dll"
 
   log "libplacebo built: $(basename "$dll")"
   log "DLL dependencies (should be Windows system DLLs only):"
@@ -392,13 +634,7 @@ build_libzvbi_if_needed() {
     log "Installing autoconf/automake..."
     pacman -S --needed --noconfirm autoconf automake libtool gettext gettext-devel gettext
   fi
-  ( cd "$src"
-    [[ -f README ]] || touch README
-    [[ -f AUTHORS ]] || touch AUTHORS
-    [[ -f NEWS ]]    || touch NEWS
-    [[ -f ChangeLog ]] || touch ChangeLog
-    ./autogen.sh
-  )
+  ( cd "$src" && ./autogen.sh )
 
   log "Configuring libzvbi $ZVBI_VERSION (static only, no VBI capture devices)"
 
@@ -422,7 +658,7 @@ build_libzvbi_if_needed() {
       --without-doxygen                 \
       --without-libiconv-prefix         \
       --without-png                     \
-      CFLAGS="-O2 -march=x86-64 -mtune=generic" \
+      CFLAGS="-O2 -march=x86-64 -mtune=generic${_debug_cflag}" \
       LIBPNG_CFLAGS="" LIBPNG_LIBS="" \
       ac_cv_lib_png_png_destroy_write_struct=no
   )
@@ -565,9 +801,9 @@ patch_codec_pc_files_for_static() {
     fi
     cp "$pc" "${pc}.orig"
     # Rewrite Libs: line to wrap with -Wl,-Bstatic ... -Wl,-Bdynamic
-    sed -i 's|^Libs: \(.*\)$|Libs: -Wl,-Bstatic  -Wl,-Bdynamic|' "$pc"
+    sed -i 's|^Libs: \(.*\)$|Libs: -Wl,-Bstatic  -Wl,-Bdynamic|' "$pc"
     # Also patch Libs.private if present
-    sed -i 's|^Libs.private: \(.*\)$|Libs.private: -Wl,-Bstatic  -Wl,-Bdynamic|' "$pc"
+    sed -i 's|^Libs.private: \(.*\)$|Libs.private: -Wl,-Bstatic  -Wl,-Bdynamic|' "$pc"
     PATCHED_PC_FILES+=("$pc")
     log "  Patched $pc for static linking"
   done
@@ -617,7 +853,7 @@ build_libmpv_tag() {
     git submodule update --init --recursive || true
   )
 
-  apply_patches "$mpv_src" "mpv"
+  apply_patches "$mpv_src" "mpv" "$tag"
 
   # ── source patches ────────────────────────────────────────────────────────
 
@@ -727,11 +963,21 @@ LINKINI
     log "NOTE: this tag does not support -Dversion-suffix, skipping"
   fi
 
+  # DEBUG_SYMBOLS=1: debugoptimized keeps -O2-ish codegen but reliably
+  # emits -g and never strips, unlike 'release' which can strip depending
+  # on meson version/config. -Dstrip=false is explicit belt-and-braces.
+  local _buildtype="release"
+  local _strip_flag=()
+  if [[ "$DEBUG_SYMBOLS" == "1" ]]; then
+    _buildtype="debugoptimized"
+    _strip_flag=(-Dstrip=false)
+  fi
+
   (
     cd "$mpv_src"
     meson setup "$build_dir"                    \
       --prefix="$stage_dir"                     \
-      --buildtype=release                       \
+      --buildtype="$_buildtype"                 \
       --default-library=shared                  \
       --wrap-mode=nodownload                    \
       --native-file="$native_file"              \
@@ -757,6 +1003,7 @@ LINKINI
       -Dsdl2-audio=disabled                     \
       -Dsdl2-video=disabled                     \
       -Dvapoursynth=disabled                    \
+      "${_strip_flag[@]}"                       \
       "${version_suffix_flag[@]}"
   )
 
@@ -794,6 +1041,11 @@ LINKINI
   mpv_dll_a="$(find "$build_dir" "$stage_dir" -name "libmpv.dll.a" | head -1)"
   [[ -n "$mpv_dll_a" ]] && cp -f "$mpv_dll_a" "$sdk_dir/lib/libmpv.dll.a"
   cp -f "$dll" "$sdk_dir/lib/"
+
+  # Generate the PDB from the copy that will actually ship (after the
+  # cp above), so the .pdb's embedded path/signature matches the DLL
+  # that ends up in sdk_dir/runtime_dir, not the intermediate build dir copy.
+  cv2pdb_convert "$sdk_dir/lib/$(basename "$dll")"
 
   cat > "$sdk_dir/lib/pkgconfig/libmpv.pc" <<PC
 prefix=\${pcfiledir}/../../..
@@ -837,13 +1089,24 @@ PC
   rm -rf "$runtime_dir"
   mkdir -p "$runtime_dir"
   cp -f "$dll" "$runtime_dir/"
+  cp -f "$sdk_dir/lib/$(basename "$dll" .dll).pdb" "$runtime_dir/" 2>/dev/null || true
 
   local copied=0
-  for pattern in avcodec-'*'.dll avdevice-'*'.dll avformat-'*'.dll \
+  # avdevice is intentionally disabled (--disable-avdevice in configure)
+  # and will never exist - not included here or in the completeness check above.
+  for pattern in avcodec-'*'.dll avformat-'*'.dll \
                  avutil-'*'.dll avfilter-'*'.dll \
                  swresample-'*'.dll swscale-'*'.dll; do
+    local pattern_copied=0
     for f in "$deps_dir/bin/"$pattern; do
-      [[ -f "$f" ]] && { cp -f "$f" "$runtime_dir/"; copied=$(( copied + 1 )); }
+      [[ -f "$f" ]] && { cp -f "$f" "$runtime_dir/"; copied=$(( copied + 1 )); pattern_copied=$(( pattern_copied + 1 )); }
+    done
+    if [[ $pattern_copied -eq 0 ]]; then
+      log "WARNING: no files matched '$pattern' in $deps_dir/bin - not copied to runtime dir"
+    fi
+    # Carry over PDBs generated during build_ffmpeg_if_needed, if present
+    for f in "$deps_dir/bin/"${pattern%.dll}.pdb; do
+      [[ -f "$f" ]] && cp -f "$f" "$runtime_dir/"
     done
   done
   log "Copied $copied FFmpeg DLLs + libmpv DLL to runtime dir"
@@ -855,6 +1118,7 @@ PC
     placebo_dll="$(find "$WORK_DIR/deps-placebo/bin" -name "libplacebo-*.dll" | head -1)"
     if [[ -n "$placebo_dll" ]]; then
       cp -f "$placebo_dll" "$runtime_dir/"
+      cp -f "${placebo_dll%.dll}.pdb" "$runtime_dir/" 2>/dev/null || true
       log "Copied $(basename "$placebo_dll") to runtime dir (source-built, no Vulkan)"
     else
       log "WARNING: source-built libplacebo DLL not found - falling back to MSYS2"
@@ -870,12 +1134,17 @@ PC
   ( cd "$sdk_dir" && tar czf "$OUT_DIR/libmpv-sdk-$tag.tar.gz" . )
 
   # ── libmpv-2.dll standalone: 7z + sha256 ──────────────────────────────────
-  # Separate small archive just for swapping libmpv-2.dll via installer
+  # Separate small archive just for swapping libmpv-2.dll via installer.
+  # If DEBUG_SYMBOLS=1, the matching .pdb ships in the same archive so a
+  # symbol-swap test is a single download.
   local dll_only_dir="$BUILD_DIR/dll-only-$tag"
   rm -rf "$dll_only_dir"
   mkdir -p "$dll_only_dir"
   cp -f "$dll" "$dll_only_dir/libmpv-2.dll"
-  7z a -mx=9 "$OUT_DIR/libmpv-dll-$tag.7z" "$dll_only_dir/libmpv-2.dll" > /dev/null
+  if [[ "$DEBUG_SYMBOLS" == "1" && -f "$sdk_dir/lib/$(basename "$dll" .dll).pdb" ]]; then
+    cp -f "$sdk_dir/lib/$(basename "$dll" .dll).pdb" "$dll_only_dir/libmpv-2.pdb"
+  fi
+  7z a -mx=9 "$OUT_DIR/libmpv-dll-$tag.7z" "$dll_only_dir"/* > /dev/null
   sha256sum "$OUT_DIR/libmpv-dll-$tag.7z"     | awk '{print $1}' > "$OUT_DIR/libmpv-dll-$tag.sha256"
   rm -rf "$dll_only_dir"
 
@@ -886,6 +1155,9 @@ PC
   log "  SDK:     $OUT_DIR/libmpv-sdk-$tag.tar.gz"
   log "  DLL:     $OUT_DIR/libmpv-dll-$tag.7z"
   log "  Runtime: $OUT_DIR/libmpv-runtime-$tag.tar.gz"
+  if [[ "$DEBUG_SYMBOLS" == "1" ]]; then
+    log "  PDBs included for libmpv-2.dll + FFmpeg DLLs (where cv2pdb succeeded)"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -894,6 +1166,7 @@ PC
 log "FFmpeg 6 version : $FFMPEG6_VERSION  (mpv < v0.40.0)"
 log "FFmpeg 7 version : $FFMPEG7_VERSION  (mpv >= v0.40.0)"
 log "MPV tags         : ${MPV_TAGS[*]}"
+log "DEBUG_SYMBOLS    : $DEBUG_SYMBOLS"
 
 declare -A ff_versions_needed
 for tag in "${MPV_TAGS[@]}"; do

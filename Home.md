@@ -137,6 +137,8 @@ Note: libzvbi has no MSYS2 package — built from source automatically.
 | `OUT_DIR` | `$PWD/out` | Output directory for tarballs and 7z files |
 | `JOBS` | `nproc` | Parallel build jobs |
 | `CUSTOM_PATCH_DIR` | _(none)_ | Directory with `ffmpeg/` and `mpv/` patch subdirs |
+| `DEBUG_SYMBOLS`      | `0`         | Keep debug info + generate PDBs via cv2pdb (see Windows Memory Diagnostics) |
+| `NO_INLINE`          | `0`         | Disable inlining for accurate profiler symbols (requires `DEBUG_SYMBOLS=1`) |
 
 ### Notes
 
@@ -144,6 +146,14 @@ Note: libzvbi has no MSYS2 package — built from source automatically.
 - The script is fully **resumable** — stamp files prevent redundant rebuilds
 - `libplacebo` is built from source with Vulkan disabled and all deps statically linked
 - `libzvbi` is built from source and statically linked into `avcodec-NN.dll`
+- Patches placed in `CUSTOM_PATCH_DIR` can declare a minimum mpv
+  version via a `# min-version:` header — see
+  [Custom Patches](https://github.com/emveepee/libmpv-mingw64-builder/wiki/Custom-Patches)
+  for the patches shipped with this project and how version gating
+  works.
+- For memory/leak investigation with Visual Studio, see
+  [Windows Memory Diagnostics](https://github.com/emveepee/libmpv-mingw64-builder/wiki/Windows-Memory-Diagnostics)
+  for the `DEBUG_SYMBOLS`/`NO_INLINE` workflow and how to get `cv2pdb`.
 
 ---
 

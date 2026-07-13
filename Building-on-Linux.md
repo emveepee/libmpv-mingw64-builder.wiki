@@ -25,6 +25,7 @@ Works on Ubuntu 20.04+, Debian 11+, Linux Mint 20+, and any Debian-based distro 
 - Wayland + X11 display output
 - Generic x86-64 CPU baseline (SSE2 minimum)
 - No Vulkan, no encoders, no capture devices
+- [Custom Patches](https://github.com/emveepee/libmpv-mingw64-builder/wiki/Custom-Patches).
 
 ### MPV Versions
 
@@ -429,6 +430,7 @@ Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpu
 | `OUT_DIR` | `$PWD/out` | output tarballs |
 | `INSTALL_PREFIX` | `$HOME/.local` | optional install prefix |
 | `JOBS` | `nproc` | parallel build jobs |
+| `CUSTOM_PATCH_DIR` | *(none)* | Directory with `ffmpeg/` and `mpv/` patch subdirs |
 
 ---
 
