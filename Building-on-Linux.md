@@ -23,6 +23,7 @@ Works on Ubuntu 20.04+, Debian 11+, Linux Mint 20+, and any Debian-based distro 
 - Blu-ray playback (`libbluray`)
 - Teletext subtitles (`libzvbi` — statically linked into avcodec)
 - HTTPS / TLS network streams (FFmpeg built with GnuTLS; system `libgnutls.so.30`, not bundled)
+- DASH (`.mpd`) streams (FFmpeg dash demuxer, libxml2 statically linked into avformat)
 - Wayland + X11 display output
 - Generic x86-64 CPU baseline (SSE2 minimum)
 - No Vulkan, no encoders, no capture devices
@@ -267,6 +268,7 @@ Works on Debian 12+, Ubuntu 24.04+, Ubuntu 26.04+, Fedora 38+, openSUSE Leap 15.
 - Blu-ray playback (`libbluray`)
 - Teletext subtitles (`libzvbi` — statically linked into avcodec)
 - HTTPS / TLS network streams (FFmpeg built with GnuTLS; system `libgnutls.so.30`, not bundled)
+- DASH (`.mpd`) streams (FFmpeg dash demuxer, libxml2 statically linked into avformat)
 - Generic x86-64 CPU baseline (SSE2 minimum)
 - No Vulkan, no encoders, no capture devices
 
@@ -431,6 +433,7 @@ Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpu
 | `WAYLAND_PROTOCOLS_VERSION` | `1.47` | wayland-protocols (source-built — adds color-management-v1 needed by mpv 0.41) |
 | `ZVBI_VERSION` | `0.2.44` | libzvbi (source-built, static into avcodec) |
 | `FFMPEG_TLS` | `gnutls` | FFmpeg TLS backend for https: `gnutls`, `openssl` (OpenSSL 3, glibc-2.36+ targets only) or `none` |
+| `LIBXML2_VERSION` | `2.15.4` | libxml2 (source-built, static into avformat — enables the DASH demuxer) |
 | `TARBALL_SUFFIX` | `-debian12` | suffix appended to output tarball names |
 | `WORK_DIR` | `$PWD/work` | scratch space |
 | `OUT_DIR` | `$PWD/out` | output tarballs |
@@ -559,6 +562,7 @@ Output tarballs will be in `out/`:
 | `LIBPLACEBO_VERSION` | `7.351.0` | libplacebo version (source-built, no Vulkan) |
 | `ZVBI_VERSION` | `0.2.44` | libzvbi version (source-built, static) |
 | `FFMPEG_TLS` | `gnutls` | FFmpeg TLS backend for https: `gnutls`, `openssl` (OpenSSL 3, glibc-2.36+ targets only) or `none` |
+| `LIBXML2_VERSION` | `2.15.4` | libxml2 (source-built, static into avformat — enables the DASH demuxer) |
 | `WORK_DIR` | `$PWD/work` | Scratch space for sources and builds |
 | `OUT_DIR` | `$PWD/out` | Output directory for tarballs |
 | `INSTALL_PREFIX` | `$HOME/.local` | Optional install prefix |

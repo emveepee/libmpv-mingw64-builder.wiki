@@ -11,7 +11,7 @@
 # Feature profile:
 #   OpenGL ES 3.0 render API, V4L2M2M hwdec (H.264/HEVC/MPEG-2),
 #   DRM/KMS + GBM output, LuaJIT, Blu-ray, teletext (libzvbi),
-#   network (http + https/TLS via system GnuTLS) + local playback.
+#   network (http + https/TLS via system GnuTLS, HLS, DASH via static libxml2) + local playback.
 #   No Vulkan, no VAAPI, no encoders, no capture devices.
 #
 # Prerequisites - RPiOS Bookworm (64-bit):
@@ -32,6 +32,8 @@
 #   FFMPEG6_VERSION    FFmpeg 6.x version (default: 6.1.1) - mpv < v0.40.0
 #   FFMPEG7_VERSION    FFmpeg 7.x version (default: 7.1.1) - mpv >= v0.40.0
 #   FFMPEG_TLS         FFmpeg TLS backend for https: gnutls|openssl|none
+#   LIBXML2_VERSION    libxml2 version, static into avformat for DASH
+#                      (default: 2.15.4)
 #                      (default: gnutls)
 #   ZVBI_VERSION       libzvbi version (default: 0.2.44)
 #   LIBPLACEBO_VERSION libplacebo version (default: 7.351.0)
@@ -79,6 +81,7 @@ FFMPEG6_VERSION="${FFMPEG6_VERSION:-6.1.1}"
 FFMPEG7_VERSION="${FFMPEG7_VERSION:-7.1.1}"
 ZVBI_VERSION="${ZVBI_VERSION:-0.2.44}"
 FFMPEG_TLS="${FFMPEG_TLS:-gnutls}"
+LIBXML2_VERSION="${LIBXML2_VERSION:-2.15.4}"
 LIBPLACEBO_VERSION="${LIBPLACEBO_VERSION:-7.351.0}"
 CUSTOM_PATCH_DIR="${CUSTOM_PATCH_DIR:-}"
 WORK_DIR="${WORK_DIR:-$PWD/work}"
@@ -134,6 +137,73 @@ apply_patches() {
     ( cd "$repo" && patch -p1 < "$p" )
   done
   shopt -u nullglob
+}
+
+# ---------------------------------------------------------------------------
+# build_libxml2_if_needed
+#
+# FFmpeg's DASH demuxer (.mpd manifests) only exists when FFmpeg is built
+# with --enable-libxml2. Without it, libmpv reports "Failed to recognize file
+# format" for every DASH URL. libxml2 is built static and linked into
+# libavformat rather than taken from the system because its SONAME is not
+# stable across target distros (libxml2.so.2 on Debian 11/12 and Ubuntu
+# 22.04/24.04, libxml2.so.16 on Ubuntu 26.04). FFmpeg's linker version
+# script keeps the xml* symbols local to libavformat, so it cannot clash
+# with a system libxml2 loaded by GTK, libbluray etc. in the same process.
+# Built minimal: no ICU, zlib, lzma, Python, programs or tests; iconv comes
+# from glibc.
+# ---------------------------------------------------------------------------
+build_libxml2_if_needed() {
+  local deps_dir="$WORK_DIR/deps-xml2"
+  local stamp="$deps_dir/.xml2-built-$LIBXML2_VERSION"
+
+  if [[ -f "$stamp" ]] && [[ -f "$deps_dir/lib/libxml2.a" ]]; then
+    log "libxml2 $LIBXML2_VERSION already built - skipping"
+    return 0
+  fi
+
+  require_tool cmake
+
+  local src="$SRC_DIR/libxml2"
+  log "Fetching libxml2 $LIBXML2_VERSION"
+  if [[ ! -d "$src/.git" ]]; then
+    git clone https://github.com/GNOME/libxml2.git "$src"
+  fi
+  ( cd "$src"
+    git fetch --tags --prune || true
+    git reset --hard HEAD
+    git clean -fdx
+    git checkout "v${LIBXML2_VERSION}"
+  )
+
+  log "Configuring libxml2 $LIBXML2_VERSION (static, PIC)"
+  rm -rf "$src/build" "$deps_dir"
+  mkdir -p "$deps_dir"
+  cmake -S "$src" -B "$src/build"               \
+    -DCMAKE_BUILD_TYPE=Release                  \
+    -DCMAKE_INSTALL_PREFIX="$deps_dir"          \
+    -DCMAKE_INSTALL_LIBDIR=lib                  \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON        \
+    -DBUILD_SHARED_LIBS=OFF                     \
+    -DLIBXML2_WITH_ICONV=ON                     \
+    -DLIBXML2_WITH_ICU=OFF                      \
+    -DLIBXML2_WITH_ZLIB=OFF                     \
+    -DLIBXML2_WITH_LZMA=OFF                     \
+    -DLIBXML2_WITH_PYTHON=OFF                   \
+    -DLIBXML2_WITH_PROGRAMS=OFF                 \
+    -DLIBXML2_WITH_TESTS=OFF                    \
+    -DLIBXML2_WITH_DOCS=OFF                     \
+    || die "libxml2 configure failed"
+
+  log "Building libxml2 $LIBXML2_VERSION"
+  cmake --build "$src/build" -j"$JOBS" || die "libxml2 build failed"
+  cmake --install "$src/build"         || die "libxml2 install failed"
+
+  [[ -f "$deps_dir/lib/libxml2.a" ]] || die "libxml2.a not found after build"
+  [[ -f "$deps_dir/lib/pkgconfig/libxml-2.0.pc" ]] || die "libxml-2.0.pc not found after build"
+  rm -f "$deps_dir/lib/libxml2.so"*
+  log "libxml2 built: $deps_dir/lib/libxml2.a"
+  echo "$LIBXML2_VERSION" > "$stamp"
 }
 
 # ---------------------------------------------------------------------------
@@ -361,7 +431,7 @@ build_ffmpeg_if_needed() {
   local ver="$1"
   local deps_dir
   deps_dir="$(ffmpeg_deps_dir "$ver")"
-  local stamp="$deps_dir/.ffmpeg-built-$ver-tls-$FFMPEG_TLS"
+  local stamp="$deps_dir/.ffmpeg-built-$ver-tls-$FFMPEG_TLS-xml2-$LIBXML2_VERSION"
 
   if [[ -f "$stamp" ]]; then
     log "FFmpeg $ver already built - skipping"
@@ -386,7 +456,8 @@ build_ffmpeg_if_needed() {
   ( cd "$ff_src" && make distclean >/dev/null 2>&1 || true )
 
   local zvbi_deps="$WORK_DIR/deps-zvbi"
-  export PKG_CONFIG_PATH="${zvbi_deps}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  local xml2_deps="$WORK_DIR/deps-xml2"
+  export PKG_CONFIG_PATH="${zvbi_deps}/lib/pkgconfig:${xml2_deps}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
   local tls_flags
   tls_flags="$(ffmpeg_tls_flags)" || exit 1
@@ -419,7 +490,8 @@ build_ffmpeg_if_needed() {
       --disable-lzma                                         \
       --disable-bzlib                                        \
       --enable-libzvbi                                       \
-      --extra-cflags="-I${zvbi_deps}/include"                \
+      --enable-libxml2                                       \
+      --extra-cflags="-I${zvbi_deps}/include -I${xml2_deps}/include" \
       --extra-ldflags="-L${zvbi_deps}/lib -Wl,-Bstatic -lzvbi -lpng -Wl,-Bdynamic" \
       --enable-swresample                                    \
       --enable-swscale                                       \
@@ -427,10 +499,16 @@ build_ffmpeg_if_needed() {
       || die "FFmpeg $ver configure failed"
   )
   verify_ffmpeg_tls_config "$ff_src"
+  grep -q '^CONFIG_DASH_DEMUXER=yes' "$ff_src/ffbuild/config.mak" \
+    || die "FFmpeg configured without the dash demuxer (libxml2 not found) - see $ff_src/ffbuild/config.log"
+  log "FFmpeg DASH demuxer enabled (static libxml2 $LIBXML2_VERSION)"
 
   log "Building FFmpeg $ver"
   ( cd "$ff_src" && make -j"$JOBS" && make install ) || die "FFmpeg $ver build failed"
   verify_ffmpeg_tls_linked "$deps_dir"
+  if readelf -d "$deps_dir"/lib/libavformat.so.* 2>/dev/null | grep -q "libxml2\.so"; then
+    die "libavformat links a shared libxml2 - it must be the static build from $WORK_DIR/deps-xml2"
+  fi
 
   find "$deps_dir/lib" -name "libavcodec.so*" | grep -q . \
     || die "FFmpeg $ver build produced no libavcodec.so"
@@ -641,6 +719,7 @@ PC
 log "FFmpeg 6 version : $FFMPEG6_VERSION  (mpv < v0.40.0)"
 log "FFmpeg 7 version : $FFMPEG7_VERSION  (mpv >= v0.40.0)"
 log "FFmpeg TLS       : $FFMPEG_TLS"
+log "libxml2 version  : $LIBXML2_VERSION (static, DASH)"
 log "libzvbi version  : $ZVBI_VERSION"
 log "libplacebo ver   : $LIBPLACEBO_VERSION"
 log "MPV tags         : ${MPV_TAGS[*]}"
@@ -652,6 +731,7 @@ for tag in "${MPV_TAGS[@]}"; do
 done
 
 build_libzvbi_if_needed
+build_libxml2_if_needed
 build_libplacebo_if_needed
 
 for ver in "${!ff_versions_needed[@]}"; do
