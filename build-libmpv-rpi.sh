@@ -10,7 +10,8 @@
 #
 # Feature profile:
 #   OpenGL ES 3.0 render API, V4L2M2M hwdec (H.264/HEVC/MPEG-2),
-#   DRM/KMS + GBM output, LuaJIT, Blu-ray, teletext (libzvbi).
+#   DRM/KMS + GBM output, LuaJIT, Blu-ray, teletext (libzvbi),
+#   network (http + https/TLS via system GnuTLS) + local playback.
 #   No Vulkan, no VAAPI, no encoders, no capture devices.
 #
 # Prerequisites - RPiOS Bookworm (64-bit):
@@ -22,7 +23,7 @@
 #     libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
 #     libdrm-dev libgbm-dev libegl1-mesa-dev libgles2-mesa-dev \
 #     libv4l-dev v4l-utils \
-#     python3-pip python3-setuptools
+#     libgnutls28-dev python3-pip python3-setuptools
 #
 # Usage:
 #   ./build-libmpv-rpi.sh v0.41.0 [v0.40.0 ...]
@@ -30,6 +31,8 @@
 # Environment overrides (all optional):
 #   FFMPEG6_VERSION    FFmpeg 6.x version (default: 6.1.1) - mpv < v0.40.0
 #   FFMPEG7_VERSION    FFmpeg 7.x version (default: 7.1.1) - mpv >= v0.40.0
+#   FFMPEG_TLS         FFmpeg TLS backend for https: gnutls|openssl|none
+#                      (default: gnutls)
 #   ZVBI_VERSION       libzvbi version (default: 0.2.44)
 #   LIBPLACEBO_VERSION libplacebo version (default: 7.351.0)
 #   CUSTOM_PATCH_DIR   directory with ffmpeg/ and/or mpv/ patch subdirs
@@ -75,6 +78,7 @@ MPV_TAGS=("$@")
 FFMPEG6_VERSION="${FFMPEG6_VERSION:-6.1.1}"
 FFMPEG7_VERSION="${FFMPEG7_VERSION:-7.1.1}"
 ZVBI_VERSION="${ZVBI_VERSION:-0.2.44}"
+FFMPEG_TLS="${FFMPEG_TLS:-gnutls}"
 LIBPLACEBO_VERSION="${LIBPLACEBO_VERSION:-7.351.0}"
 CUSTOM_PATCH_DIR="${CUSTOM_PATCH_DIR:-}"
 WORK_DIR="${WORK_DIR:-$PWD/work}"
@@ -283,6 +287,69 @@ build_libplacebo_if_needed() {
 }
 
 # ---------------------------------------------------------------------------
+# FFmpeg TLS backend (required for https:// and tls:// URLs)
+#
+# FFmpeg only autodetects a TLS library on Windows (schannel) and macOS
+# (SecureTransport). On Linux one must be enabled explicitly, otherwise
+# libavformat is built without the https/tls protocols and libmpv fails any
+# https:// URL with "Protocol not found". mpv itself has no TLS code - its
+# --tls-verify / --tls-ca-file options are passed straight through to FFmpeg.
+#
+# The TLS library is linked from the system, never bundled in the runtime
+# tarball: it must follow distro security updates and the distro CA store.
+# GnuTLS (default) is libgnutls.so.30 on every Debian/Ubuntu release from
+# Debian 11 / Ubuntu 20.04 through Ubuntu 26.04, and uses the system trust
+# store when no --tls-ca-file is given. OpenSSL 3 (libssl.so.3) is fine for
+# glibc-2.36+ targets but does not exist on Debian 11 / Ubuntu 20.04.
+# Both are LGPL-compatible here (no --enable-gpl, so no --enable-version3).
+# ---------------------------------------------------------------------------
+ffmpeg_tls_flags() {
+  case "$FFMPEG_TLS" in
+    gnutls)
+      pkg-config --exists gnutls 2>/dev/null \
+        || die "GnuTLS dev files not found (pkg-config gnutls) - apt install libgnutls28-dev / pacman -S gnutls"
+      echo "--enable-gnutls" ;;
+    openssl)
+      pkg-config --exists 'openssl >= 3.0.0' 2>/dev/null \
+        || die "OpenSSL 3 dev files not found (pkg-config openssl) - apt install libssl-dev / pacman -S openssl"
+      echo "--enable-openssl" ;;
+    none)
+      echo "" ;;
+    *)
+      die "FFMPEG_TLS must be gnutls, openssl or none (got '$FFMPEG_TLS')" ;;
+  esac
+}
+
+# verify_ffmpeg_tls_config <ffmpeg-src>   - run after configure
+verify_ffmpeg_tls_config() {
+  local mak="$1/ffbuild/config.mak"
+  if [[ "$FFMPEG_TLS" == "none" ]]; then
+    log "WARNING: FFMPEG_TLS=none - https:// URLs will NOT play"
+    return 0
+  fi
+  grep -q '^CONFIG_TLS_PROTOCOL=yes'   "$mak" \
+    && grep -q '^CONFIG_HTTPS_PROTOCOL=yes' "$mak" \
+    || die "FFmpeg configured without tls/https protocols (FFMPEG_TLS=$FFMPEG_TLS) - see $1/ffbuild/config.log"
+  log "FFmpeg TLS: $FFMPEG_TLS - tls + https protocols enabled"
+}
+
+# verify_ffmpeg_tls_linked <deps-dir>     - run after make install
+verify_ffmpeg_tls_linked() {
+  [[ "$FFMPEG_TLS" == "none" ]] && return 0
+  local pat
+  case "$FFMPEG_TLS" in
+    gnutls)  pat='libgnutls\.so' ;;
+    openssl) pat='libssl\.so' ;;
+  esac
+  local lavf
+  lavf="$(find "$1/lib" -maxdepth 1 -name 'libavformat.so.*' -not -type l | head -1)"
+  [[ -n "$lavf" ]] || die "libavformat.so not found in $1/lib"
+  ldd "$lavf" | grep -q "$pat" \
+    || die "$(basename "$lavf") is not linked against $FFMPEG_TLS - https support missing"
+  log "Verified: $(basename "$lavf") links $(ldd "$lavf" | grep -o "${pat%\\.so}[^ ]*" | head -1)"
+}
+
+# ---------------------------------------------------------------------------
 # build_ffmpeg_if_needed <version>
 #
 # aarch64-specific:
@@ -294,7 +361,7 @@ build_ffmpeg_if_needed() {
   local ver="$1"
   local deps_dir
   deps_dir="$(ffmpeg_deps_dir "$ver")"
-  local stamp="$deps_dir/.ffmpeg-built-$ver"
+  local stamp="$deps_dir/.ffmpeg-built-$ver-tls-$FFMPEG_TLS"
 
   if [[ -f "$stamp" ]]; then
     log "FFmpeg $ver already built - skipping"
@@ -320,6 +387,9 @@ build_ffmpeg_if_needed() {
 
   local zvbi_deps="$WORK_DIR/deps-zvbi"
   export PKG_CONFIG_PATH="${zvbi_deps}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+  local tls_flags
+  tls_flags="$(ffmpeg_tls_flags)" || exit 1
 
   log "Configuring FFmpeg $ver (aarch64 / RPi)"
   ( cd "$ff_src"
@@ -353,11 +423,14 @@ build_ffmpeg_if_needed() {
       --extra-ldflags="-L${zvbi_deps}/lib -Wl,-Bstatic -lzvbi -lpng -Wl,-Bdynamic" \
       --enable-swresample                                    \
       --enable-swscale                                       \
+      $tls_flags                                             \
       || die "FFmpeg $ver configure failed"
   )
+  verify_ffmpeg_tls_config "$ff_src"
 
   log "Building FFmpeg $ver"
   ( cd "$ff_src" && make -j"$JOBS" && make install ) || die "FFmpeg $ver build failed"
+  verify_ffmpeg_tls_linked "$deps_dir"
 
   find "$deps_dir/lib" -name "libavcodec.so*" | grep -q . \
     || die "FFmpeg $ver build produced no libavcodec.so"
@@ -567,6 +640,7 @@ PC
 # ---------------------------------------------------------------------------
 log "FFmpeg 6 version : $FFMPEG6_VERSION  (mpv < v0.40.0)"
 log "FFmpeg 7 version : $FFMPEG7_VERSION  (mpv >= v0.40.0)"
+log "FFmpeg TLS       : $FFMPEG_TLS"
 log "libzvbi version  : $ZVBI_VERSION"
 log "libplacebo ver   : $LIBPLACEBO_VERSION"
 log "MPV tags         : ${MPV_TAGS[*]}"

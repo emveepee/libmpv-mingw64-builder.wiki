@@ -22,6 +22,7 @@ Works on Ubuntu 20.04+, Debian 11+, Linux Mint 20+, and any Debian-based distro 
 - LuaJIT scripting
 - Blu-ray playback (`libbluray`)
 - Teletext subtitles (`libzvbi` — statically linked into avcodec)
+- HTTPS / TLS network streams (FFmpeg built with GnuTLS; system `libgnutls.so.30`, not bundled)
 - Wayland + X11 display output
 - Generic x86-64 CPU baseline (SSE2 minimum)
 - No Vulkan, no encoders, no capture devices
@@ -153,7 +154,7 @@ sudo apt-get install -y \
   libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
   libbluray-dev liblcms2-dev libluajit-5.1-dev \
   libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
-  libva-dev libvdpau-dev
+  libva-dev libvdpau-dev libgnutls28-dev
 ```
 
 Remove these dev packages to prevent mpv picking them up:
@@ -181,7 +182,8 @@ sudo apt install -y \
   libfontconfig1 \
   libfreetype6 \
   libharfbuzz0b \
-  liblcms2-2
+  liblcms2-2 \
+  libgnutls30
 ```
 
 #### Build
@@ -192,6 +194,8 @@ chmod +x build-libmpv-linux.sh
 ```
 
 If you only need a specific mpv version and want to save time, the FFmpeg build is stamped and reused — building a single tag after the first full run is much faster.
+
+The FFmpeg stamp includes the TLS backend (`.ffmpeg-built-<ver>-tls-gnutls`), so a `work/` directory left over from a build without HTTPS support rebuilds FFmpeg automatically on the next run.
 
 #### Proxmox VM Settings
 
@@ -219,7 +223,7 @@ sudo pacman -S --needed \
   libass freetype2 fribidi harfbuzz \
   libbluray lcms2 luajit \
   fontconfig libjpeg-turbo zlib libpng \
-  libva libvdpau
+  libva libvdpau gnutls
 ```
 
 Remove conflicting packages:
@@ -262,6 +266,7 @@ Works on Debian 12+, Ubuntu 24.04+, Ubuntu 26.04+, Fedora 38+, openSUSE Leap 15.
 - LuaJIT scripting
 - Blu-ray playback (`libbluray`)
 - Teletext subtitles (`libzvbi` — statically linked into avcodec)
+- HTTPS / TLS network streams (FFmpeg built with GnuTLS; system `libgnutls.so.30`, not bundled)
 - Generic x86-64 CPU baseline (SSE2 minimum)
 - No Vulkan, no encoders, no capture devices
 
@@ -364,7 +369,7 @@ sudo apt-get install -y \
   libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
   libbluray-dev liblcms2-dev libluajit-5.1-dev \
   libfontconfig-dev libjpeg-dev zlib1g-dev libpng-dev \
-  libva-dev libvdpau-dev \
+  libva-dev libvdpau-dev libgnutls28-dev \
   libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdrm-dev \
   libwayland-dev wayland-protocols libxkbcommon-dev \
   libx11-dev libxext-dev libxrandr-dev libxpresent-dev libxss-dev \
@@ -412,7 +417,7 @@ The runtime is self-sufficient — it bundles every dynamic dependency that has 
 
 **Blu-ray support is not included** — Debian 12 ships `libbluray.so.2` while Ubuntu 26.04 ships `libbluray.so.3`, and the Debian 12 build also has a libxml2 ABI dependency (`LIBXML2_2.4.30` symbol versioning) that Ubuntu 26.04 has dropped. Bundling either across distros isn't practical. The build script disables libbluray support via `-Dlibbluray=disabled` in the meson invocation. Developers needing Blu-ray support locally can change that flag and ensure `libbluray-dev` is installed at build time — they'll get a libmpv that links against their local SONAME, and they'll need to make sure the build environment matches the deployment environment.
 
-Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpulse, libpipewire, libX11 + extensions) resolves to the system Ubuntu/Debian packages — those have stable SONAMEs across recent releases.
+Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpulse, libpipewire, libX11 + extensions, libgnutls.so.30) resolves to the system Ubuntu/Debian packages — those have stable SONAMEs across recent releases. GnuTLS is deliberately left to the system so it tracks distro security updates and uses the system CA store.
 
 #### Build Script Environment Overrides
 
@@ -425,6 +430,7 @@ Everything else (libwayland-*, libEGL, libva-*, libdrm, libgbm, libasound, libpu
 | `LIBDISPLAY_INFO_VERSION` | `0.2.0` | libdisplay-info (source-built) |
 | `WAYLAND_PROTOCOLS_VERSION` | `1.47` | wayland-protocols (source-built — adds color-management-v1 needed by mpv 0.41) |
 | `ZVBI_VERSION` | `0.2.44` | libzvbi (source-built, static into avcodec) |
+| `FFMPEG_TLS` | `gnutls` | FFmpeg TLS backend for https: `gnutls`, `openssl` (OpenSSL 3, glibc-2.36+ targets only) or `none` |
 | `TARBALL_SUFFIX` | `-debian12` | suffix appended to output tarball names |
 | `WORK_DIR` | `$PWD/work` | scratch space |
 | `OUT_DIR` | `$PWD/out` | output tarballs |
@@ -552,6 +558,7 @@ Output tarballs will be in `out/`:
 | `FFMPEG7_VERSION` | `7.1.1` | FFmpeg version for mpv >= v0.40.0 |
 | `LIBPLACEBO_VERSION` | `7.351.0` | libplacebo version (source-built, no Vulkan) |
 | `ZVBI_VERSION` | `0.2.44` | libzvbi version (source-built, static) |
+| `FFMPEG_TLS` | `gnutls` | FFmpeg TLS backend for https: `gnutls`, `openssl` (OpenSSL 3, glibc-2.36+ targets only) or `none` |
 | `WORK_DIR` | `$PWD/work` | Scratch space for sources and builds |
 | `OUT_DIR` | `$PWD/out` | Output directory for tarballs |
 | `INSTALL_PREFIX` | `$HOME/.local` | Optional install prefix |
